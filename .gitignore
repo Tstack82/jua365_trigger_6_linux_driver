@@ -1,0 +1,32 @@
+# Kernel build products
+*.o
+*.ko
+*.mod
+*.mod.c
+*.symvers
+*.order
+.tmp_versions/
+kdriver/t6_modeset
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Vendor binaries / captures / large files (not redistributable or not useful)
+linux driver make/*.exe
+linux driver make/*.sys
+linux driver make/*.inf
+linux driver make/*.cat
+linux driver make/*.pcapng
+linux driver make/*.txt
+linux driver make/*.docx
+linux driver make/*.tar
+linux driver make/*.png
+linux driver make/t6sta.inf_amd64_b1fb1efeec081cab_drivers/
+
+# Personal tracker and status notes (kept local, not published)
+STATUS-where-we-left-off.md
+STATUS.html
+JUA365 driver tracker.html
+tools/

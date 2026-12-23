@@ -1,0 +1,150 @@
+From a3a9b11e9861b5d35e181d87e435de0512107960 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Sep 2026 23:11:28 +0000
+Subject: [PATCH] doc/Protocol-T6: document gamma requests, output routing, and
+ JPEG constraints
+
+---
+ doc/Protocol-T6.md | 108 +++++++++++++++++++++++++++++++++++++--------
+ 1 file changed, 90 insertions(+), 18 deletions(-)
+
+diff --git a/doc/Protocol-T6.md b/doc/Protocol-T6.md
+index 747ffa7..2fbb027 100644
+--- a/doc/Protocol-T6.md
++++ b/doc/Protocol-T6.md
+@@ -27,7 +27,22 @@ value, and "0xYY" is the bRequest value.
+  * 0x40, 0x12: Set video mode
+    * wValue: Video output index (0 or 1).
+    * wLength: 32
+- * 0x40, 0x23: Unknown.
++ * 0x40, 0x1c: Gamma/LUT control.
++   * wValue: `(video output index << 8) | operation`.
++     * Operation 0x00: Begin LUT upload.
++     * Operation 0x02: Commit LUT.
++   * wLength: 0
++ * 0x40, 0x1d: Gamma/LUT data.
++   * wValue: Video output index << 8.
++   * wIndex: Channel bitmask. Values seen: 0x0100, 0x0200, 0x0400.
++     * Assumed to be red, green and blue, from the bit positions. Untested.
++   * wLength: 256
++   * Data: 256-byte ramp. The Windows driver always writes the identity ramp
++     (0x00, 0x01, 0x02, ... 0xff).
++ * 0x40, 0x23: Unknown. Appears to be the read-modify-write partner of
++   0xc0, 0xa3: the driver reads 40 bytes with 0xc0, 0xa3 and writes them back
++   with field 0 set to 3 and fields 2 and 3 set to 0x1f, leaving the rest
++   unchanged.
+    * wLength: 40
+  * 0x40, 0x24: Unknown.
+    * wLength: 16
+@@ -102,34 +117,91 @@ session" packet).
+      * 3: Audio
+      * 5: Firmware update
+    * `<I`: Total session payload length in bytes.
+-   * `<I`: Destination address?
+-     * 0x00000030 for uncompressed, 0x03000000 for JPEG?
+-     * Sending to 0x00000030 the address stays constant?
+-       * But then it becomes 0x00c55590?
+-   * `<I`: Length of the following data packet?
+-   * `<I`: Count of payload bytes written?
+-   * `<I`: Video output index?
+-   * `<I`: Unknown.
+-   * `<I`: Unknown.
++   * `<I`: Destination address.
++     * For the video session this is a staging window that starts at
++       0x03000000 and advances by the total session length per frame. It
++       stays constant across the chunks of a single frame.
++     * The window is bounded by the end of video RAM, so it has to wrap. On a
++       JUA365 (58 MB) that gives 0x03000000..0x03a00000, exactly 10 MB.
++       Walking past the end makes the bulk endpoint fail with an I/O error
++       (EIO); the write is rejected, not ignored.
++     * 0x00000030 and 0x00c55590 are NOT an "uncompressed" mode. They are two
++       of video output 0's three framebuffer base addresses - see the video
++       session packet format below.
++     * The audio session uses address 0.
++   * `<I`: Length of the following data packet.
++   * `<I`: Count of payload bytes already written for this session.
++   * `<I`: "More fragments follow" flag, not a video output index. In a
++     three-chunk frame it reads 1, 1, 0.
++   * `<I`: Unknown. Zero in every packet observed.
++   * `<I`: Unknown. Zero in every packet observed.
+  * Audio session data format:
+    * N bytes: Raw dual-channel 16-bit little-endian signed PCM data.
+  * Video session packet format:
+-   * `<I`: Packet type? Values seen: 3, 4, 7
++   * `<I`: Packet type. This selects the destination video output.
++     * 3: Video output 0.
++     * 4: Video output 1.
++     * 7: Not a full frame. Seen with small, odd widths (32, 96, 224, 1728)
++       and no framebuffer address. Possibly cursor or partial-region updates.
++     * In a JUA365 capture this agreed with the framebuffer addresses below on
++       all 102 frames, with no exceptions.
+    * `<I`: The length of the payload after this 0x30-byte header.
+    * `<I`: Session sequence counter (starts at 1).
+    * `<I`: Unknown. Values seen: 6, 9
+-   * `<H`: Height/width?
+-   * `<H`: Width/height?.
+-   * `<I`: Unknown.
+-   * `<I`: Unknown.
+-   * `<I`: Unknown.
+-   * `<I`: Unknown.
++   * `<H`: Width.
++   * `<H`: Width again. Both fields read 3840 on 4K frames, which is what
++     distinguishes this from height.
++   * `<I`: Destination luma plane address.
++   * `<I`: Destination chroma plane address.
++     * chroma - luma = width * align16(height) in every frame observed:
++       0x1fe000 at 1920x1080 (1920*1088), 0x7e9000 at 3840x2160 (3840*2160).
++       So the decoder writes 4:2:0 semi-planar into video RAM.
++     * Each video output has its own set of three framebuffer bases, which the
++       driver rotates through 0, 1, 2, 0, 1, 2 without pause. On a JUA365:
++       * Output 0: 0x00000030, 0x00c55590, 0x018aaaf0
++       * Output 1: 0x02500430, 0x029556f0, 0x02daa9b0
++     * These bases stayed fixed across mode changes (output 0 used the same
++       base at 1080p and at 4K). They do not appear in any control response,
++       so they look like driver-side allocation policy rather than something
++       the device reports.
++   * `<I`: Unknown. Zero in the common form.
++   * `<I`: Unknown. 0x0d in the common form.
+    * `<I`: Unknown.
+    * `<I`: Unknown.
+    * `<I`: Unknown.
++     * A variant form appears on a few 4K frames around a mode change: a third
++       pointer (a repeat of the luma address) at offset 28 and 0x06 instead of
++       0x0d at offset 32. 6 frames out of 102.
+    * N bytes: JPEG image file.
+-     * Literally a full JPEG file, not just JPEG image data.
++     * Literally a full JPEG file, not just JPEG image data, then zero-padded
++       to a 16-byte boundary.
+      * Length is specified in the "data length" field of the packet header.
++     * The hardware decoder is strict about the format. The Windows driver
++       always sends:
++       * Baseline (SOF0), never progressive.
++       * 4:2:0 chroma subsampling (sampling factors 2x2, 1x1, 1x1).
++       * A DRI marker with a restart interval of **1 MCU**, so the scan
++         carries a restart marker after every macroblock - 8159 of them at
++         1920x1080.
++       * Component IDs 0, 1, 2 rather than the JFIF-usual 1, 2, 3.
++     * A JPEG without the restart markers appears to be rejected silently: no
++       error on the bulk endpoint, and the framebuffer is left untouched. An
++       all-zero YUV buffer scans out as solid green, so "green screen" is the
++       symptom of a rejected frame rather than a failed modeset.
++ * Notes on transfer sizing, measured on a JUA365 at 1920x1080:
++   * The largest single bulk write the Windows driver ever sends is 102400
++     bytes, but that is not a device limit. A single bulk write of 229376
++     bytes (224 KB) is accepted with no error and no slowdown.
++   * Splitting a frame across chunks costs nothing measurable. One-chunk and
++     two-chunk frames both timed 3.81 ms median across 65 payload sizes.
++   * Steady-state cost is about 3.8 ms per frame and is flat from 88 KB to
++     224 KB, while throughput rises from 24 MB/s to 60 MB/s over the same
++     range. Time per frame not scaling with bytes per frame means that 3.8 ms
++     is a fixed per-frame cost, not transfer time.
++   * The first ~15 frames of a fresh stream complete in about 1 ms because the
++     device's buffers are empty and the writes return before it has consumed
++     them. Times then rise, one frame stalls for ~15 ms, and everything after
++     sits at 3.8 ms. Short benchmarks measure the empty buffer, not the device.
+  * Firmware update session data format:
+    * N bytes: The the entire firmware image file, the format of which is
+      specified in the [Kaitai Struct definition][t6img].
+-- 
+2.43.0
+
