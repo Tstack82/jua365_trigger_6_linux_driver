@@ -28,6 +28,10 @@ static int drm_enable;
 module_param(drm_enable, int, 0444);
 MODULE_PARM_DESC(drm_enable, "register the DRM/KMS device (default 0; insmod t6.ko drm_enable=1)");
 
+static int chunk_kb = MAX_CHUNK / 1024;
+module_param(chunk_kb, int, 0644);
+MODULE_PARM_DESC(chunk_kb, "bulk chunk size in KiB (default 100 = 102400 bytes; protocol limit is per-transfer overhead, bigger is faster)");
+
 static int t6_paint(struct t6_device *t6, u8 r, u8 g, u8 b)
 {
 	u32 width = 1920, height = 1080;
@@ -145,9 +149,81 @@ static ssize_t gamma_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RW(gamma);
 
+static void *t6_alloc_chunk(size_t *size)
+{
+	void *buf;
+
+	for (;;) {
+		buf = kmalloc(*size, GFP_KERNEL);
+		if (buf)
+			return buf;
+		if (*size <= 16 * 1024)
+			return NULL;
+		*size = round_down(*size / 2, 4096);
+	}
+}
+
+void t6_get(struct t6_device *t6)
+{
+	refcount_inc(&t6->refs);
+}
+
+void t6_put(struct t6_device *t6)
+{
+	if (!refcount_dec_and_test(&t6->refs))
+		return;
+	kfree(t6->chunk_buf);
+	kfree(t6->sel_buf);
+	kfree(t6->ctrl_buf);
+	mutex_destroy(&t6->lock);
+	kfree(t6);
+}
+
+static ssize_t chunk_kb_show(struct device *dev,
+			     struct device_attribute *attr, char *buf)
+{
+	struct t6_device *t6 = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%zu\n", t6->chunk_size / 1024);
+}
+
+static ssize_t chunk_kb_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct t6_device *t6 = dev_get_drvdata(dev);
+	void *new, *old;
+	size_t size;
+	int kb;
+
+	if (kstrtoint(buf, 10, &kb) || kb < 16 || kb > 2048)
+		return -EINVAL;
+
+	size = (size_t)kb * 1024;
+	new = t6_alloc_chunk(&size);
+	if (!new)
+		return -ENOMEM;
+
+	mutex_lock(&t6->lock);
+	if (t6->disconnected) {
+		mutex_unlock(&t6->lock);
+		kfree(new);
+		return -ENODEV;
+	}
+	old = t6->chunk_buf;
+	t6->chunk_buf = new;
+	t6->chunk_size = size;
+	mutex_unlock(&t6->lock);
+	kfree(old);
+
+	dev_info(dev, "chunk size now %zu bytes\n", size);
+	return count;
+}
+static DEVICE_ATTR_RW(chunk_kb);
+
 static struct attribute *t6_attrs[] = {
 	&dev_attr_paint.attr,
 	&dev_attr_gamma.attr,
+	&dev_attr_chunk_kb.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(t6);
@@ -164,25 +240,28 @@ static int t6_probe(struct usb_interface *intf,
 	if (output < 0 || output > 1)
 		return -EINVAL;
 
-	/* devm: t6 must outlive the DRM device, which is also devm-managed. */
-	t6 = devm_kzalloc(&intf->dev, sizeof(*t6), GFP_KERNEL);
+	/*
+	 * Plain kzalloc, not devm: the DRM device can outlive the USB bind
+	 * while clients still hold the card open.  The reference count keeps
+	 * this struct (and its USB sibling state) alive until both are done.
+	 */
+	t6 = kzalloc(sizeof(*t6), GFP_KERNEL);
 	if (!t6)
 		return -ENOMEM;
 
-	t6->udev = udev;
-	t6->chunk_size = MAX_CHUNK;
-	t6->chunk_buf = devm_kmalloc(&intf->dev, t6->chunk_size, GFP_KERNEL);
-	if (!t6->chunk_buf) {
-		t6->chunk_size = 16 * 1024;
-		t6->chunk_buf = devm_kmalloc(&intf->dev, t6->chunk_size,
-					    GFP_KERNEL);
-	}
-	t6->sel_buf = devm_kmalloc(&intf->dev, 32, GFP_KERNEL);
-	t6->ctrl_buf = devm_kmalloc(&intf->dev, CTRL_BUF_SIZE, GFP_KERNEL);
-	if (!t6->chunk_buf || !t6->sel_buf || !t6->ctrl_buf)
-		return -ENOMEM;
-
+	refcount_set(&t6->refs, 1);
 	mutex_init(&t6->lock);
+	t6->udev = udev;
+	t6->chunk_size = (size_t)clamp(chunk_kb, 16, 2048) * 1024;
+	t6->chunk_buf = t6_alloc_chunk(&t6->chunk_size);
+	t6->sel_buf = kmalloc(32, GFP_KERNEL);
+	t6->ctrl_buf = kmalloc(CTRL_BUF_SIZE, GFP_KERNEL);
+	if (!t6->chunk_buf || !t6->sel_buf || !t6->ctrl_buf) {
+		dev_err(&intf->dev, "no memory for buffers\n");
+		ret = -ENOMEM;
+		goto err_free;
+	}
+
 	strscpy(t6->last_color, "none", sizeof(t6->last_color));
 	t6->gamma_ch = -1;
 	usb_set_intfdata(intf, t6);
@@ -198,6 +277,10 @@ static int t6_probe(struct usb_interface *intf,
 		dev_warn(&intf->dev, "DRM init failed: %d (paint still works)\n",
 			 ret);
 	return 0;
+
+err_free:
+	t6_put(t6);
+	return ret;
 }
 
 static void t6_disconnect(struct usb_interface *intf)
@@ -207,10 +290,11 @@ static void t6_disconnect(struct usb_interface *intf)
 	usb_set_intfdata(intf, NULL);
 	if (!t6)
 		return;
-	t6_drm_fini(t6);
 	mutex_lock(&t6->lock);
 	t6->disconnected = true;
 	mutex_unlock(&t6->lock);
+	t6_drm_fini(t6);
+	t6_put(t6);
 }
 
 static const struct usb_device_id t6_id_table[] = {

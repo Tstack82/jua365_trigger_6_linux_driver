@@ -23,6 +23,14 @@ t6_modeset: t6_modeset.c
 load:
 	sudo insmod t6.ko
 
+install:
+	sudo install -D -m 644 t6.ko /lib/modules/$(shell uname -r)/extra/t6.ko
+	sudo depmod -a
+
+uninstall:
+	sudo rm -f /lib/modules/$(shell uname -r)/extra/t6.ko
+	sudo depmod -a
+
 load-drm:
 	sudo insmod t6.ko drm_enable=1
 
@@ -49,4 +57,4 @@ load-one:
 unload:
 	sudo rmmod t6
 
-.PHONY: all clean load load-drm load-bars load-fast load-mask unload
+.PHONY: all clean load load-drm load-bars load-fast load-mask load-mask2 unload install uninstall

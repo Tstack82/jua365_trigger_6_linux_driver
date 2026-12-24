@@ -3,6 +3,7 @@
 #define T6_H
 
 #include <linux/mutex.h>
+#include <linux/refcount.h>
 #include <linux/types.h>
 #include <linux/usb.h>
 
@@ -35,9 +36,13 @@ struct t6_device {
 	u8 *sel_buf;
 	struct drm_device *drm;
 	u32 seq;
+	refcount_t refs;		/* USB bind + DRM device lifetime */
 };
 
 extern const u8 t6_mode_1080p[32];
+
+void t6_get(struct t6_device *t6);
+void t6_put(struct t6_device *t6);
 
 u32 t6_align16(u32 n);
 void t6_fb_pair(int out, u32 width, u32 height, int buffer,
