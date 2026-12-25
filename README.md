@@ -72,6 +72,7 @@ dirty-row skipping.
 | `kdriver/` | Kernel module `t6.ko`: USB driver, DRM/KMS layer, protocol core |
 | `t6poc/` | Userspace proof-of-concept, probes and the capture verification harness |
 | `CHANGELOG.md` | Changes since the initial release |
+| `STATUS.md` | Public milestone status table |
 
 The project tracker and status notes are kept privately by the maintainer and
 are not part of this repository.
