@@ -52,24 +52,30 @@ See [`CHANGELOG.md`](CHANGELOG.md) for changes since the initial release.
 
 ## Performance
 
-Indicative figures from the test machine (Intel i7-7500U, kernel
-`6.18.70-1-lts`, KDE Plasma Wayland, 1920x1080 on both outputs, full-surface
-scrolling-bar workload, `chunk_kb=512`):
+Measured on the same laptop (Intel Core i7-7500U, kernel `6.18.70-1-lts`,
+KDE Plasma 6.8.4 Wayland) with the same two HP VH240a monitors at 1920×1080,
+full-surface scrolling-bar workload, and the same automated method for both
+adapters:
 
-| Metric | Value |
-|---|---:|
-| Presented frame rate | ~50 fps |
-| Mean commit to present | ~32 ms |
-| p95 presentation interval | ~22-23 ms |
-| XRGB to NV12 conversion | ~2.2 ms per 1080p frame |
+| Metric (two-output average) | Initial release (`50be22e`) | Current (`7a9468e`) | DisplayLink 6000 |
+|---|---:|---:|---:|
+| Presented FPS | 16.6 | **49.4** | 36.2 |
+| Sustained commit → present | 159.3 ms | **31.0 ms** | 45.0 ms |
+| Isolated compositor → present | 66.5 ms | 36.3 ms | 32.5 ms |
+| Mean presentation interval | 59.5 ms | **20.3 ms** | 27.6 ms |
+| p95 presentation interval | 77.7 ms | **23.6 ms** | 46.9 ms |
+| Estimated dropped frames / 60 s | 2547 | **118** | 1209 |
+| Stutter intervals (normalized) | 100% | **~14.5%** | ~72% |
 
-These are software path measurements, not camera-based photon latency. Normal
-desktop updates are much smaller than the full-surface test and benefit from
-dirty-row skipping.
+Current settings: `chunk_kb=512`, `slot_flips=0` (in-place updates).
+XRGB8888→NV12 conversion is SSE2-accelerated at ~2.2 ms per 1080p frame
+(down from ~8.4 ms scalar). Bulk throughput remains USB-bound, so full-screen
+updates are the bottleneck; normal desktop updates are much smaller and
+benefit from dirty-row skipping.
 
-See [`BENCHMARK.md`](BENCHMARK.md) for the full methodology, the improvement
-from the initial release, and the detailed comparison against the DisplayLink
-6000.
+These are software compositor/DRM/USB measurements, not camera-based photon
+latency. See [`BENCHMARK.md`](BENCHMARK.md) for the full methodology,
+per-monitor tables and limitations.
 
 ## Layout
 
