@@ -29,10 +29,11 @@ on kernel `6.18.70-1-lts`:
 - SSE2 XRGB8888 to NV12 conversion (scalar fallback)
 - Device memory laid out with the vendor's VRAM rule (from the reported VRAM
   size and mode tables), not hardcoded addresses
-- Three frame slots per output; frames are written into a hidden slot and
-  shown with a data-less flip command carrying a fence ID. The scanned slot is
-  never written, and the flip-done fence is read back from the interrupt
-  endpoint
+- Three frame slots per output with the vendor layout; a data-less flip
+  command latches scanout at any resolution and flip-done fence IDs are read
+  back from the interrupt endpoint. By default (`slot_flips=0`) frames are
+  written to the scanned slot in place; `slot_flips=1` writes to a hidden slot
+  and flips per frame (experimental, currently slower on the test machine)
 - Mode timing blobs come from the adapter's own mode table (request `0x89`)
 - Safe to unbind, unplug or re-attach the adapter while the desktop is running
 
@@ -42,9 +43,10 @@ Known limitations:
   are logged and tolerated
 - Bulk throughput is USB/device-bound; large full-screen updates are still the
   bottleneck
-- The slot/flip and mode-table path follows hardware-verified protocol facts
-  from the related projects below; this repository's implementation of it has
-  been built but not yet re-verified on the JUA365 test machine
+- `slot_flips=1` (hidden-slot rotation with a flip per frame) is implemented
+  and flips are confirmed by the adapter's fence echo, but it felt sluggish
+  with scrolling and window movement in testing; the default in-place path is
+  kept for smoothness until that is investigated
 
 See [`CHANGELOG.md`](CHANGELOG.md) for changes since the initial release.
 
@@ -164,7 +166,8 @@ Runtime tuning under `/sys/module/t6/parameters/`:
 
 ```bash
 chunk_kb         # initial bulk chunk size in KiB (default 100; 512 recommended)
-fb_mask          # accepted for compatibility; no longer used (hidden-slot writes)
+slot_flips       # 1 = hidden-slot writes + flip per frame (experimental); 0 = in-place (default)
+fb_mask          # accepted for compatibility; no longer used
 fb_mask_out1     # same for output 1
 ```
 

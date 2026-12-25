@@ -2,6 +2,28 @@
 
 All notable changes after the initial public release (`50be22e`).
 
+## Unreleased - 2026-12-25 (hardware follow-up)
+
+- Hardware readout on the JUA365 confirmed the layout and mode-table work:
+  `VRAM 58 MiB, 2 output(s), fixed-split layout, slots 12629 KiB/4436 KiB`,
+  `table_widest 3840` / `2048`, slots `0x0/0xc55560/0x18aaac0` and
+  `0x2500400/0x29556c0/0x2daa980`, `flip_fence`/`flip_done_fence` advancing
+  (fence echo from EP `0x83`), no transfer or flip errors.
+- The per-frame hidden-slot rotation/flip path (`slot_flips=1`) felt sluggish
+  on desktop scrolling and window movement compared with the previous
+  in-place path. Changes:
+  - `slot_flips` module parameter added, default `0`: the scanned slot is
+    written in place as before (fast, may tear). `slot_flips=1` enables the
+    hidden-slot rotation with a flip per frame (experimental).
+  - The data-less flip command is still used once at enable to latch scanout
+    at any resolution (replacing the 1080p JPEG latch for the normal path).
+  - Removed the full-frame snapshot/memcmp/shadow copies from the worker.
+    Per-slot row dirty bitmaps now track which rows changed; commits mark
+    rows, the worker copies/sends only those rows (coalesced runs), so small
+    updates cost almost nothing. Errors restore the dirty bits for retry.
+  - Flip header field `plane 2` now carries the luma address like the
+    reference drivers (was 0).
+
 ## Unreleased - 2026-12-24 (VRAM layout, flips, mode tables)
 
 This pass fills in the last two open protocol questions (framebuffer allocation

@@ -18,5 +18,5 @@
 | 14 | Public repo with README and licence | Done |
 | 15 | Latency pass: async presentation, SSE2 NV12 conversion, 512 KiB chunks | Done — ~50 fps at 1920×1080 on the test machine |
 | 16 | Safe unbind/unplug teardown | Done |
-| 17 | Vendor VRAM layout, hidden-slot writes, flip commands and mode tables | Implemented — hardware re-check pending |
+| 17 | Vendor VRAM layout, hidden-slot writes, flip commands and mode tables | Done — layout, mode tables and flip fence verified on hardware; hidden-slot rotation is opt-in (`slot_flips=1`) pending performance work |
 | 18 | URB pipelining for full-screen 1080p60 video | Todo |

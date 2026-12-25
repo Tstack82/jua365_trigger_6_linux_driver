@@ -494,6 +494,7 @@ int t6_flip(struct t6_device *t6, int out, int slot, u32 width, u32 height)
 	put_unaligned_le16((u16)pitch, header + 18);
 	put_unaligned_le32(luma, header + 20);
 	put_unaligned_le32(chroma, header + 24);
+	put_unaligned_le32(luma, header + 28);		/* plane 2 = plane 0 */
 	put_unaligned_le32(6, header + 32);		/* source NV12 */
 
 	return t6_bulk_write(t6, base, header, sizeof(header));
