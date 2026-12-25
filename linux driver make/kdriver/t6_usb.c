@@ -35,8 +35,9 @@ MODULE_PARM_DESC(chunk_kb, "bulk chunk size in KiB (default 100 = 102400 bytes; 
 static int t6_paint(struct t6_device *t6, u8 r, u8 g, u8 b)
 {
 	u32 width = 1920, height = 1080;
-	size_t luma_len = width * t6_align16(height);
-	size_t chroma_len = width * height / 2;
+	size_t pitch = t6_align16(width);
+	size_t luma_len = pitch * height;
+	size_t chroma_len = pitch * height / 2;
 	u8 y = (u8)((299 * r + 587 * g + 114 * b) / 1000);
 	int yy = (int)y + 16 > 235 ? 235 : (int)y + 16;
 	int u = -169 * (int)r - 331 * (int)g + 500 * (int)b + 128000;
@@ -71,7 +72,8 @@ static int t6_paint(struct t6_device *t6, u8 r, u8 g, u8 b)
 	for (buffer = 0; buffer < T6_BUFFERS; buffer++) {
 		u32 luma, chroma;
 
-		t6_fb_pair(output, width, height, buffer, &luma, &chroma);
+		t6_fb_pair(t6, output, width, height, buffer, &luma, &chroma,
+			   NULL);
 		dev_info(&t6->udev->dev, "buffer %d: luma 0x%08x chroma 0x%08x\n",
 			 buffer, luma, chroma);
 		ret = t6_bulk_fill(t6, luma, luma_len, (u8)yy, (u8)yy);
@@ -220,10 +222,41 @@ static ssize_t chunk_kb_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RW(chunk_kb);
 
+static ssize_t layout_show(struct device *dev, struct device_attribute *attr,
+			   char *buf)
+{
+	struct t6_device *t6 = dev_get_drvdata(dev);
+	const char *kind = t6->vram.kind == T6_VRAM_ONE ? "one-output" :
+			   t6->vram.kind == T6_VRAM_HALF ? "halves" :
+			   "fixed-split";
+	ssize_t len = 0;
+	int o, b;
+
+	len += sysfs_emit_at(buf, len,
+			     "vram_mb %u\nadapter_outputs %u\nlayout %s\nmode_tables %s\nflip_fence %u\nflip_done_fence %u\n",
+			     t6->ram_mb, t6->adapter_outputs, kind,
+			     t6->mode_tables_ok ? "read" : "unreadable",
+			     t6->flip_fence,
+			     READ_ONCE(t6->flip_done_fence));
+	for (o = 0; o < T6_OUTPUTS; o++) {
+		len += sysfs_emit_at(buf, len,
+				     "output%u table_widest %u slot_size_kib %u slots",
+				     o, t6->table_widest[o],
+				     t6->vram.slot_size[o] >> 10);
+		for (b = 0; b < T6_BUFFERS; b++)
+			len += sysfs_emit_at(buf, len, " 0x%x",
+					     t6->vram.slot[o][b]);
+		len += sysfs_emit_at(buf, len, "\n");
+	}
+	return len;
+}
+static DEVICE_ATTR_RO(layout);
+
 static struct attribute *t6_attrs[] = {
 	&dev_attr_paint.attr,
 	&dev_attr_gamma.attr,
 	&dev_attr_chunk_kb.attr,
+	&dev_attr_layout.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(t6);
@@ -252,6 +285,7 @@ static int t6_probe(struct usb_interface *intf,
 	refcount_set(&t6->refs, 1);
 	mutex_init(&t6->lock);
 	t6->udev = udev;
+	t6_layout_defaults(t6);
 	t6->chunk_size = (size_t)clamp(chunk_kb, 16, 2048) * 1024;
 	t6->chunk_buf = t6_alloc_chunk(&t6->chunk_size);
 	t6->sel_buf = kmalloc(32, GFP_KERNEL);

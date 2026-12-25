@@ -2,6 +2,71 @@
 
 All notable changes after the initial public release (`50be22e`).
 
+## Unreleased - 2026-12-24 (VRAM layout, flips, mode tables)
+
+This pass fills in the last two open protocol questions (framebuffer allocation
+rule and which buffer is scanned) using facts documented by
+[XXCoreRangerX/mct-linux](https://github.com/XXCoreRangerX/mct-linux) and
+[nvaert1986/trigger6-kernel-module](https://github.com/nvaert1986/trigger6-kernel-module).
+**Built and checked against the protocol docs; not yet re-verified on the JUA365
+test machine** (the previous build matches what is currently installed on it).
+
+### Added
+
+- Vendor VRAM layout rule (`t6_vram_layout()` in `t6_core.c`): the adapter
+  reports its video RAM size (`0xc0 0x88`, 58 MiB here) and its mode table
+  (`0xc0 0x89`); a JPEG ring occupies `VRAM - 0xA00000`, a `0x400` gap sits
+  below it, and the rest is split into three frame slots per output. One
+  output uses the whole area, two outputs share it in halves, unless any
+  output's mode table has a mode at least 2560 wide, which selects the
+  vendor's fixed split (`0x0..0x2500000` for output 0,
+  `0x2500400..VRAM-0x800400` for output 1). On the JUA365 (58 MiB, two
+  outputs, wide mode table) this reproduces the captured Windows addresses
+  exactly: slot bases `0x0`, `0xC55560`, `0x18AAAC0` and `0x2500400`,
+  `0x29556C0`, `0x2DAA980` (Y plane at base + `0x30`).
+- Device information block (`0xc0 0xB3`) parsing: output count and per-output
+  mode-table entry count.
+- Mode table reading (`0xc0 0x89`, `wValue` = output, `wIndex` = byte offset,
+  512-byte chunks, control buffer enlarged to 1024 bytes). Used for the
+  layout choice and by `t6_find_mode_raw()` so non-1080p modes can use the
+  adapter's own timing blob instead of the 1080p fallback.
+- Empty flip command (`t6_flip()`): a 48-byte video header with data length 0
+  naming the NV12 plane addresses, pitch, target/source format NV12 and a
+  fence ID. Replaces the embedded 1080p JPEG latch (`t6_latch()` remains only
+  as a fallback if the flip fails).
+- Interrupt endpoint decoding for flip-done events: byte 19 flag `0x04`,
+  fence ID at offset 12 (stored in `flip_done_fence`); monitor-change flags
+  `0x01`/`0x02` still trigger the hotplug work. Byte 0 bit `0x04` marks a
+  video event.
+- Read-only sysfs `layout` attribute: VRAM, layout kind, slot addresses, mode
+  table widths and flip fence counters.
+
+### Changed
+
+- Frame updates now write into the **hidden** VRAM slot, never the slot being
+  scanned. Each output keeps a mirror of what each of its three slots holds;
+  the send worker compares the newest complete NV12 frame against the target
+  slot and sends only differing rows, then flips to it. The slot on screen is
+  tracked from the flips sent (no readback register exists). The commit path
+  converts damage into a complete persistent frame buffer; the worker
+  snapshots it before sending, so conversion and USB transfers still overlap.
+- `t6_pipe_enable()` blanks slot 0 and latches scanout with a data-less flip
+  at any resolution instead of only at 1080p. If the flip fails it falls back
+  to the old JPEG latch (1080p) and in-place writes.
+- `t6_fb_pair()` now takes the device and returns a pitch of `align16(width)`;
+  conversion and row writes use that pitch.
+- `fb_mask`/`fb_mask_out1` are accepted for compatibility but no longer used.
+
+### Removed
+
+- Hardcoded captured framebuffer base addresses (the layout rule replaces
+  them; the captured values fall out of the rule for this adapter).
+
+### Related projects credited in README
+
+- XXCoreRangerX/mct-linux, nvaert1986/trigger6-kernel-module,
+  ramifriedman/mct-t6-linux, mcttrigger/triggerdm, JingYenLoh/trigger6.
+
 ## Unreleased - 2026-12-24
 
 ### Added

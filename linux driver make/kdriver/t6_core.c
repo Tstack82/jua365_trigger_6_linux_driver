@@ -23,24 +23,92 @@ const u8 t6_mode_1080p[32] = {
 	0xe8, 0x03, 0x1d, 0x01, 0x01, 0x01, 0x00, 0x00,
 };
 
-/* Framebuffer bases inside video RAM, three per output, from the capture. */
-static const u32 t6_fb_bases[2][3] = {
-	{ 0x00000030, 0x00C55590, 0x018AAAF0 },
-	{ 0x02500430, 0x029556F0, 0x02DAA9B0 },
-};
-
 u32 t6_align16(u32 n)
 {
 	return (n + 15) & ~15u;
 }
 
-void t6_fb_pair(int out, u32 width, u32 height, int buffer,
-		u32 *luma, u32 *chroma)
+/* Three slots in [start, end), each rounded up to 32 bytes. */
+static void t6_vram_region(struct t6_vram_layout *l, unsigned int o,
+			   u32 start, u32 end)
 {
-	u32 base = t6_fb_bases[out][buffer % 3];
+	u32 d, last;
+
+	if (end <= start) {
+		l->slot[o][0] = start;
+		l->slot[o][1] = start;
+		l->slot[o][2] = start;
+		l->slot_size[o] = 0;
+		return;
+	}
+	d = (end - start) / T6_BUFFERS;
+	l->slot[o][0] = start;
+	l->slot[o][1] = (l->slot[o][0] + d + 31) & ~31u;
+	l->slot[o][2] = (l->slot[o][1] + d + 31) & ~31u;
+	last = l->slot[o][2] < end ? end - l->slot[o][2] : 0;
+	l->slot_size[o] = min(l->slot[o][1] - l->slot[o][0],
+			      min(l->slot[o][2] - l->slot[o][1], last));
+}
+
+static void t6_vram_layout(u32 ram_mb, unsigned int outputs, bool wide,
+			   struct t6_vram_layout *l)
+{
+	u32 ram = ram_mb << 20;
+	u32 end = ram - T6_VRAM_RING - T6_VRAM_GAP;
+
+	memset(l, 0, sizeof(*l));
+	if (ram_mb < 20) {
+		/* Unrealistic value: keep the known-good 58 MiB split. */
+		l->kind = T6_VRAM_SPLIT;
+		t6_vram_region(l, 0, 0, T6_VRAM_SPLIT_A_END);
+		if (outputs > 1)
+			t6_vram_region(l, 1, T6_VRAM_SPLIT_B_START,
+				       (58u << 20) - T6_VRAM_SPLIT_B_TAIL);
+		return;
+	}
+	if (outputs < 2) {
+		l->kind = T6_VRAM_ONE;
+		t6_vram_region(l, 0, 0, end);
+		return;
+	}
+	if (wide && ram > T6_VRAM_SPLIT_B_TAIL &&
+	    ram - T6_VRAM_SPLIT_B_TAIL > T6_VRAM_SPLIT_B_START &&
+	    (ram - T6_VRAM_SPLIT_B_TAIL - T6_VRAM_SPLIT_B_START) /
+	    T6_BUFFERS >= T6_VRAM_SPLIT_MIN_SLOT) {
+		l->kind = T6_VRAM_SPLIT;
+		t6_vram_region(l, 0, 0, T6_VRAM_SPLIT_A_END);
+		t6_vram_region(l, 1, T6_VRAM_SPLIT_B_START,
+			       ram - T6_VRAM_SPLIT_B_TAIL);
+		return;
+	}
+	l->kind = T6_VRAM_HALF;
+	t6_vram_region(l, 0, 0, end / 2 - T6_VRAM_GAP);
+	t6_vram_region(l, 1, (end / 2 + 31) & ~31u, end);
+}
+
+void t6_layout_defaults(struct t6_device *t6)
+{
+	t6->adapter_outputs = T6_OUTPUTS;
+	t6->table_entries[0] = 30;
+	t6->table_entries[1] = 30;
+	t6_vram_layout(58, T6_OUTPUTS, true, &t6->vram);
+}
+
+u32 t6_slot_base(struct t6_device *t6, int out, int buffer)
+{
+	return t6->vram.slot[out][buffer % T6_BUFFERS];
+}
+
+void t6_fb_pair(struct t6_device *t6, int out, u32 width, u32 height,
+		int buffer, u32 *luma, u32 *chroma, u32 *pitch)
+{
+	u32 p = t6_align16(width);
+	u32 base = t6_slot_base(t6, out, buffer) + 0x30;
 
 	*luma = base;
-	*chroma = base + width * t6_align16(height);
+	*chroma = base + p * height;
+	if (pitch)
+		*pitch = p;
 }
 
 /* ---------------------------------------------------------------- control */
@@ -123,6 +191,101 @@ static const struct t6_init_read t6_init_after_23[] = {
 	{ 0x88, 0x0000, 0x0000, 1 },	/* video RAM size */
 };
 
+static void t6_parse_device_info(struct t6_device *t6, const u8 *info)
+{
+	unsigned int i, present = 0;
+
+	if (memcmp(info, "DISP", 4))
+		return;
+	for (i = 0; i < T6_OUTPUTS; i++) {
+		u32 v = get_unaligned_le32(info + 88 + 4 * i);
+
+		if (!(v & 0xf))
+			break;
+		t6->table_entries[i] = (v >> 8) & 0xff;
+		present++;
+	}
+	if (present)
+		t6->adapter_outputs = present;
+}
+
+/*
+ * One output's mode table (request 0x89): wValue = output, wIndex = byte
+ * offset, 32-byte entries.  Only needs the entry count and the widest mode
+ * (for the VRAM layout choice); the full timing blobs are read by DRM.
+ */
+static bool t6_read_mode_table(struct t6_device *t6, int out)
+{
+	unsigned int entries = t6->table_entries[out] ? : 30;
+	unsigned int max, got = 0, n = 0;
+	u32 widest = 0;
+
+	if (entries > 64)
+		entries = 64;
+	max = entries * 32;
+	while (got < max) {
+		u8 chunk[512];
+		unsigned int len = min(max - got, (unsigned int)sizeof(chunk));
+		unsigned int i;
+		int ret;
+
+		ret = t6_ctrl_in(t6, 0x89, (u16)out, (u16)got, chunk, len);
+		if (ret)
+			break;
+		for (i = 0; i + 32 <= len; i += 32) {
+			const u8 *e = chunk + i;
+			u32 clk = get_unaligned_le32(e);
+			u16 refresh = get_unaligned_le16(e + 4);
+			u16 htotal = get_unaligned_le16(e + 6);
+			u16 w = get_unaligned_le16(e + 8);
+			u16 vtotal = get_unaligned_le16(e + 14);
+			u16 h = get_unaligned_le16(e + 16);
+
+			if (!clk || clk > 600000 || !refresh || refresh > 240 ||
+			    w < 320 || h < 200 || htotal <= w || vtotal <= h)
+				goto done;
+			widest = max(widest, (u32)w);
+			n++;
+		}
+		got += len;
+	}
+done:
+	if (!n)
+		return false;
+	t6->table_widest[out] = widest;
+	return true;
+}
+
+static void t6_choose_layout(struct t6_device *t6)
+{
+	unsigned int out, ok = 0;
+	bool wide = true;
+
+	for (out = 0; out < T6_OUTPUTS; out++) {
+		if (t6_read_mode_table(t6, out))
+			ok++;
+	}
+	t6->mode_tables_ok = ok >= min((unsigned int)t6->adapter_outputs,
+				       (unsigned int)T6_OUTPUTS);
+	if (t6->mode_tables_ok) {
+		wide = false;
+		for (out = 0; out < T6_OUTPUTS; out++)
+			if (t6->table_widest[out] >= T6_VRAM_WIDE)
+				wide = true;
+	}
+	if (t6->ram_mb < 20)
+		t6->ram_mb = 58;
+	t6_vram_layout(t6->ram_mb, t6->adapter_outputs, wide, &t6->vram);
+	dev_info(&t6->udev->dev,
+		 "VRAM %u MiB, %u output(s), %s layout, slots %u KiB/%u KiB (mode tables %s)\n",
+		 t6->ram_mb, t6->adapter_outputs,
+		 t6->vram.kind == T6_VRAM_ONE ? "one-output" :
+		 t6->vram.kind == T6_VRAM_HALF ? "halves" : "fixed-split",
+		 t6->vram.slot_size[0] >> 10,
+		 t6->vram.slot_size[T6_OUTPUTS - 1] >> 10,
+		 ok ? "read" : "unreadable, assuming wide");
+}
+
 int t6_init(struct t6_device *t6)
 {
 	u8 a3[40];
@@ -172,10 +335,22 @@ int t6_init(struct t6_device *t6)
 		const struct t6_init_read *r = &t6_init_after_23[i];
 
 		ret = t6_ctrl_in(t6, r->req, r->val, r->idx, buf, r->len);
-		if (ret)
+		if (ret) {
 			dev_warn(&t6->udev->dev,
 				 "init read 0x%02x failed: %d, continuing\n",
 				 r->req, ret);
+			continue;
+		}
+		if (r->req == 0xB3)
+			t6_parse_device_info(t6, buf);
+		else if (r->req == 0x88 && buf[0] >= 20)
+			t6->ram_mb = buf[0];
+	}
+	if (!t6->layout_ready) {
+		if (!t6->adapter_outputs)
+			t6->adapter_outputs = T6_OUTPUTS;
+		t6_choose_layout(t6);
+		t6->layout_ready = true;
 	}
 
 	/* Arm both outputs, like the vendor driver. */
@@ -276,17 +451,18 @@ int t6_output_enable(struct t6_device *t6, int out, bool enable)
  * known-good JPEG through the video path, then updates can stay raw.
  * Verified on hardware 22 Dec 2026.
  */
-static u32 t6_staging_base(u32 width, u32 height)
+static u32 t6_staging_base(struct t6_device *t6, u32 width, u32 height)
 {
 	u32 end = 0x03000000;
 	int o, b;
 
 	for (o = 0; o < T6_OUTPUTS; o++) {
 		for (b = 0; b < T6_BUFFERS; b++) {
-			u32 luma, chroma, fb_end;
+			u32 luma, chroma, pitch, fb_end;
 
-			t6_fb_pair(o, width, height, b, &luma, &chroma);
-			fb_end = chroma + width * height / 2;
+			t6_fb_pair(t6, o, width, height, b, &luma, &chroma,
+				   &pitch);
+			fb_end = chroma + pitch * height / 2;
 			if (fb_end > end)
 				end = fb_end;
 		}
@@ -294,22 +470,52 @@ static u32 t6_staging_base(u32 width, u32 height)
 	return (end + 0xFFFF) & ~0xFFFFu;
 }
 
+/*
+ * Empty flip: the 48-byte video header with data length 0 tells the adapter
+ * to scan out the NV12 planes that are already in the slot.  This is also
+ * how the scanout is latched after a mode set (no JPEG frame needed), and
+ * every flip carries a fence ID the adapter echoes on the interrupt
+ * endpoint (event flag 0x04, fence at offset 12), so the driver knows which
+ * slot is on screen without any readback register.
+ */
+int t6_flip(struct t6_device *t6, int out, int slot, u32 width, u32 height)
+{
+	u8 header[48] = { 0 };
+	u32 pitch = t6_align16(width);
+	u32 base = t6_slot_base(t6, out, slot);
+	u32 luma = base + 0x30;
+	u32 chroma = luma + pitch * height;
+
+	put_unaligned_le32(3 + out, header + 0);	/* flip command */
+	put_unaligned_le32(0, header + 4);		/* no image data */
+	put_unaligned_le32(++t6->flip_fence, header + 8);
+	put_unaligned_le32(6, header + 12);		/* target NV12 */
+	put_unaligned_le16((u16)pitch, header + 16);
+	put_unaligned_le16((u16)pitch, header + 18);
+	put_unaligned_le32(luma, header + 20);
+	put_unaligned_le32(chroma, header + 24);
+	put_unaligned_le32(6, header + 32);		/* source NV12 */
+
+	return t6_bulk_write(t6, base, header, sizeof(header));
+}
+
+/* Legacy latch (JPEG frame) used only if the flip command fails. */
 int t6_latch(struct t6_device *t6, int out, u32 width, u32 height)
 {
 	u8 header[48] = { 0 };
-	u32 luma, chroma;
+	u32 luma, chroma, pitch;
 	size_t total = sizeof(header) + t6_latch_jpeg_len;
 	u8 *buf;
 	int ret;
 
-	t6_fb_pair(out, width, height, 0, &luma, &chroma);
+	t6_fb_pair(t6, out, width, height, 0, &luma, &chroma, &pitch);
 
 	put_unaligned_le32(3 + out, header + 0);
 	put_unaligned_le32(t6_latch_jpeg_len, header + 4);
 	put_unaligned_le32(++t6->seq, header + 8);
 	put_unaligned_le32(6, header + 12);
-	put_unaligned_le16((u16)width, header + 16);
-	put_unaligned_le16((u16)width, header + 18);
+	put_unaligned_le16((u16)pitch, header + 16);
+	put_unaligned_le16((u16)pitch, header + 18);
 	put_unaligned_le32(luma, header + 20);
 	put_unaligned_le32(chroma, header + 24);
 	put_unaligned_le32(0x0D, header + 32);
@@ -319,7 +525,7 @@ int t6_latch(struct t6_device *t6, int out, u32 width, u32 height)
 		return -ENOMEM;
 	memcpy(buf, header, sizeof(header));
 	memcpy(buf + sizeof(header), t6_latch_jpeg, t6_latch_jpeg_len);
-	ret = t6_bulk_write(t6, t6_staging_base(width, height), buf, total);
+	ret = t6_bulk_write(t6, t6_staging_base(t6, width, height), buf, total);
 	kfree(buf);
 	return ret;
 }

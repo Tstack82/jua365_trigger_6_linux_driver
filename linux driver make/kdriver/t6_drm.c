@@ -10,6 +10,7 @@
 #include <linux/iosys-map.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
+#include <linux/unaligned.h>
 #include <linux/vmalloc.h>
 
 #ifdef CONFIG_X86_64
@@ -44,25 +45,27 @@ struct t6_pipe {
 	u32 logged_damage;
 
 	/*
-	 * NV12 conversion buffers, double-buffered.  The commit path converts
-	 * into the buffer the sender is not reading and returns immediately;
-	 * send_work pushes the newest frame over USB, coalescing anything that
-	 * arrived meanwhile.  This keeps KWin's commits from waiting on USB.
+	 * The commit path converts damaged rectangles into frame (the complete
+	 * latest NV12 frame).  send_work snapshots it, compares the snapshot
+	 * against the mirror of the hidden VRAM slot, sends only the rows that
+	 * differ and flips to that slot.  The scanned slot is never written, and
+	 * the slot on screen is known from the flips we sent.
 	 */
-	u32 buf_w, buf_h;
-	u8 *luma[2];
-	u8 *chroma[2];
-	int newest;		/* index of the latest converted frame, or -1 */
-	int sending;		/* index the worker is sending, or -1 */
-	struct t6_rect pending;
-	bool pending_valid;
-	struct mutex lock;	/* protects newest, sending, pending */
+	u32 buf_w, buf_h, pitch;
+	u8 *frame_luma;
+	u8 *frame_chroma;
+	u8 *snap_luma;
+	u8 *snap_chroma;
+	u8 *shadow_luma[T6_BUFFERS];	/* what each VRAM slot holds */
+	u8 *shadow_chroma[T6_BUFFERS];
+	bool slot_valid[T6_BUFFERS];
+	bool frame_valid;
+	bool pending;
+	struct mutex lock;
 	struct work_struct send_work;
 
-	/* last NV12 content actually written to the adapter */
-	u8 *shadow_luma;
-	u8 *shadow_chroma;
-	bool shadow_valid;
+	int scan_slot;		/* slot currently scanned out */
+	bool use_flips;		/* empty-flip slot rotation active */
 };
 
 static int fixed_bars;
@@ -208,13 +211,13 @@ static bool t6_find_mode_raw(struct t6_device *t6, int out,
 
 static void t6_convert_scalar(const u8 *src, u32 pitch, u32 w, u32 h,
 			      int x0, int y0, int x1, int y1,
-			      u8 *luma, u8 *chroma)
+			      u8 *luma, u8 *chroma, u32 dst_pitch)
 {
 	int x, y;
 
 	for (y = y0; y < y1; y++) {
 		const u32 *row = (const u32 *)(src + (size_t)y * pitch);
-		u8 *lrow = luma + (size_t)y * w;
+		u8 *lrow = luma + (size_t)y * dst_pitch;
 
 		for (x = x0; x < x1; x++) {
 			u32 px = row[x];
@@ -230,7 +233,7 @@ static void t6_convert_scalar(const u8 *src, u32 pitch, u32 w, u32 h,
 		const u32 *row0 = (const u32 *)(src + (size_t)y * pitch);
 		const u32 *row1 = (const u32 *)(src +
 					(size_t)(y + 1 < h ? y + 1 : y) * pitch);
-		u8 *crow = chroma + (size_t)(y / 2) * w;
+		u8 *crow = chroma + (size_t)(y / 2) * dst_pitch;
 
 		for (x = x0 & ~1; x < x1; x += 2) {
 			int r = 0, g = 0, b = 0, dy, dx;
@@ -349,7 +352,7 @@ T6_SSE2 __m128i _mm_unpacklo_epi8(__m128i a, __m128i b)
 __attribute__((target("sse2")))
 static void t6_convert_sse2(const u8 *src, u32 pitch, u32 w, u32 h,
 			    int x0, int y0, int x1, int y1,
-			    u8 *luma, u8 *chroma)
+			    u8 *luma, u8 *chroma, u32 dst_pitch)
 {
 	const __m128i mask = _mm_set1_epi32(0xff);
 	const __m128i zero = _mm_setzero_si128();
@@ -369,7 +372,7 @@ static void t6_convert_sse2(const u8 *src, u32 pitch, u32 w, u32 h,
 
 	for (y = y0; y < y1; y++) {
 		const u32 *row = (const u32 *)(src + (size_t)y * pitch);
-		u8 *out = luma + (size_t)y * w;
+		u8 *out = luma + (size_t)y * dst_pitch;
 
 		for (x = x0; x + 8 <= x1; x += 8) {
 			__m128i p0 = _mm_loadu_si128((const __m128i *)(row + x));
@@ -406,7 +409,7 @@ static void t6_convert_sse2(const u8 *src, u32 pitch, u32 w, u32 h,
 		const u32 *row0 = (const u32 *)(src + (size_t)y * pitch);
 		const u32 *row1 = (const u32 *)(src +
 				(size_t)(y + 1 < h ? y + 1 : y) * pitch);
-		u8 *crow = chroma + (size_t)(y / 2) * w;
+		u8 *crow = chroma + (size_t)(y / 2) * dst_pitch;
 
 		for (x = cx0; x + 16 <= x1; x += 16) {
 			__m128i rs[2], gs[2], bs[2];
@@ -489,82 +492,44 @@ static void t6_convert_sse2(const u8 *src, u32 pitch, u32 w, u32 h,
 
 static void t6_convert_region(const u8 *src, u32 pitch, u32 w, u32 h,
 			      int x0, int y0, int x1, int y1,
-			      u8 *luma, u8 *chroma)
+			      u8 *luma, u8 *chroma, u32 dst_pitch)
 {
 #ifdef CONFIG_X86_64
 	if (may_use_simd()) {
 		kernel_fpu_begin();
-		t6_convert_sse2(src, pitch, w, h, x0, y0, x1, y1, luma, chroma);
+		t6_convert_sse2(src, pitch, w, h, x0, y0, x1, y1, luma, chroma,
+				dst_pitch);
 		kernel_fpu_end();
 		return;
 	}
 #endif
-	t6_convert_scalar(src, pitch, w, h, x0, y0, x1, y1, luma, chroma);
+	t6_convert_scalar(src, pitch, w, h, x0, y0, x1, y1, luma, chroma,
+			  dst_pitch);
 }
 
-/* Write one rectangle of a plane to one framebuffer, coalescing full rows. */
-static int t6_write_region(struct t6_device *t6, u32 base, u32 w,
-			   int x0, int y0, int x1, int y1, const u8 *src)
+/* Write rows whose content differs from the shadow copy, coalescing runs. */
+static int t6_send_rows(struct t6_device *t6, u32 base, u32 pitch,
+			u32 row_bytes, int rows, const u8 *src,
+			const u8 *shadow, bool force)
 {
-	int y, ret;
+	int y = 0, ret;
 
-	if (x0 == 0 && x1 == (int)w) {
-		/* Rows are contiguous in memory: one session for the block. */
-		return t6_bulk_write(t6, base + (size_t)y0 * w,
-				     src + (size_t)y0 * w, (size_t)(y1 - y0) * w);
-	}
-	for (y = y0; y < y1; y++) {
-		ret = t6_bulk_write(t6, base + (size_t)y * w + x0,
-				    src + (size_t)y * w + x0, x1 - x0);
-		if (ret)
-			return ret;
-	}
-	return 0;
-}
+	while (y < rows) {
+		int run;
 
-/*
- * Write only the rows inside the rectangle whose content differs from the
- * shadow copy.  The adapter is the bottleneck, so skipping unchanged rows is
- * worth a memcmp.  Full-width runs are coalesced into one session.
- */
-static int t6_write_dirty(struct t6_device *t6, u32 base, u32 w,
-			  int x0, int y0, int x1, int y1,
-			  const u8 *src, const u8 *shadow, bool force)
-{
-	size_t n = x1 - x0;
-	int y, ret;
-
-	if (x0 == 0 && x1 == (int)w) {
-		y = y0;
-		while (y < y1) {
-			int run;
-
-			if (!force && !memcmp(src + (size_t)y * w,
-					     shadow + (size_t)y * w, w)) {
-				y++;
-				continue;
-			}
-			run = y;
-			while (y < y1 && (force ||
-					  memcmp(src + (size_t)y * w,
-						 shadow + (size_t)y * w, w)))
-				y++;
-			ret = t6_bulk_write(t6, base + (size_t)run * w,
-					    src + (size_t)run * w,
-					    (size_t)(y - run) * w);
-			if (ret)
-				return ret;
-		}
-		return 0;
-	}
-
-	for (y = y0; y < y1; y++) {
-		const u8 *s = src + (size_t)y * w + x0;
-		const u8 *sh = shadow + (size_t)y * w + x0;
-
-		if (!force && !memcmp(s, sh, n))
+		if (!force && !memcmp(src + (size_t)y * pitch,
+				     shadow + (size_t)y * pitch, row_bytes)) {
+			y++;
 			continue;
-		ret = t6_bulk_write(t6, base + (size_t)y * w + x0, s, n);
+		}
+		run = y;
+		while (y < rows && (force ||
+		       memcmp(src + (size_t)y * pitch,
+			      shadow + (size_t)y * pitch, row_bytes)))
+			y++;
+		ret = t6_bulk_write(t6, base + (size_t)run * pitch,
+				    src + (size_t)run * pitch,
+				    (size_t)(y - run) * pitch);
 		if (ret)
 			return ret;
 	}
@@ -575,144 +540,130 @@ static void t6_pipe_free_buffers(struct t6_pipe *p)
 {
 	int i;
 
-	for (i = 0; i < 2; i++) {
-		vfree(p->luma[i]);
-		vfree(p->chroma[i]);
-		p->luma[i] = NULL;
-		p->chroma[i] = NULL;
+	vfree(p->frame_luma);
+	vfree(p->frame_chroma);
+	vfree(p->snap_luma);
+	vfree(p->snap_chroma);
+	p->frame_luma = NULL;
+	p->frame_chroma = NULL;
+	p->snap_luma = NULL;
+	p->snap_chroma = NULL;
+	for (i = 0; i < T6_BUFFERS; i++) {
+		vfree(p->shadow_luma[i]);
+		vfree(p->shadow_chroma[i]);
+		p->shadow_luma[i] = NULL;
+		p->shadow_chroma[i] = NULL;
+		p->slot_valid[i] = false;
 	}
-	vfree(p->shadow_luma);
-	vfree(p->shadow_chroma);
-	p->shadow_luma = NULL;
-	p->shadow_chroma = NULL;
-	p->shadow_valid = false;
 	p->buf_w = 0;
 	p->buf_h = 0;
-	p->newest = -1;
-	p->sending = -1;
-	p->pending_valid = false;
+	p->pitch = 0;
+	p->frame_valid = false;
+	p->pending = false;
 }
 
-/* (Re)allocate the persistent buffers for a new framebuffer size. */
+/* (Re)allocate persistent full-frame buffers for a framebuffer size. */
 static int t6_pipe_alloc_buffers(struct t6_pipe *p, u32 w, u32 h)
 {
-	size_t luma_len = (size_t)w * t6_align16(h);
-	size_t chroma_len = (size_t)w * h / 2;
+	u32 pitch = t6_align16(w);
+	size_t luma_len = (size_t)pitch * h;
+	size_t chroma_len = (size_t)pitch * ((h + 1) / 2);
 	int i;
 
-	if (p->buf_w == w && p->buf_h == h && p->luma[0] && p->luma[1])
+	if (p->buf_w == w && p->buf_h == h && p->frame_luma && p->snap_luma)
 		return 0;
 
 	cancel_work_sync(&p->send_work);
 	mutex_lock(&p->lock);
 	t6_pipe_free_buffers(p);
-	for (i = 0; i < 2; i++) {
-		p->luma[i] = vzalloc(luma_len);
-		p->chroma[i] = vzalloc(chroma_len);
+	p->frame_luma = vzalloc(luma_len);
+	p->frame_chroma = vzalloc(chroma_len);
+	p->snap_luma = vzalloc(luma_len);
+	p->snap_chroma = vzalloc(chroma_len);
+	for (i = 0; i < T6_BUFFERS; i++) {
+		p->shadow_luma[i] = vzalloc(luma_len);
+		p->shadow_chroma[i] = vzalloc(chroma_len);
 	}
-	p->shadow_luma = vzalloc(luma_len);
-	p->shadow_chroma = vzalloc(chroma_len);
-	p->buf_w = w;
-	p->buf_h = h;
-	p->shadow_valid = p->shadow_luma && p->shadow_chroma;
-	mutex_unlock(&p->lock);
-
-	if (p->luma[0] && p->luma[1] && p->chroma[0] && p->chroma[1] &&
-	    p->shadow_valid)
+	if (p->frame_luma && p->frame_chroma && p->snap_luma &&
+	    p->snap_chroma) {
+		for (i = 0; i < T6_BUFFERS; i++)
+			if (!p->shadow_luma[i] || !p->shadow_chroma[i])
+				goto fail;
+		p->buf_w = w;
+		p->buf_h = h;
+		p->pitch = pitch;
+		mutex_unlock(&p->lock);
 		return 0;
-	cancel_work_sync(&p->send_work);
-	mutex_lock(&p->lock);
+	}
+fail:
 	t6_pipe_free_buffers(p);
 	mutex_unlock(&p->lock);
 	return -ENOMEM;
 }
 
 /*
- * Push the newest converted frame over the USB link.  Runs outside the atomic
- * commit; if another frame arrives while a transfer is in flight it is picked
- * up on the next pass, and the damaged region is always compared against the
- * shadow of what the adapter actually holds.
+ * Send the newest frame to the hidden slot, then flip to it.  Runs outside
+ * the atomic commit; commits only convert their damage into the complete
+ * frame buffer.  Each slot has its own mirror, so only rows that differ from
+ * what that slot holds go over USB.  If flips are not usable the worker
+ * falls back to writing the scanned slot in place.
  */
 static void t6_send_work(struct work_struct *work)
 {
 	struct t6_pipe *p = container_of(work, struct t6_pipe, send_work);
 	struct t6_drm *d = to_t6_drm(p->pipe.crtc.dev);
 	struct t6_device *t6 = d->t6;
-	u32 w = p->buf_w, h = p->buf_h;
 
 	for (;;) {
-		struct t6_rect r;
-		int idx, b, ret = 0;
-		int cx0, cx1, cy0, cy1;
+		u32 w, h, pitch, luma, chroma, cpitch;
+		size_t luma_len, chroma_len;
+		int target, crows, ret = 0;
 		bool force;
 
 		mutex_lock(&p->lock);
-		if (!p->pending_valid) {
-			p->sending = -1;
+		if (!p->pending || !p->frame_valid) {
 			mutex_unlock(&p->lock);
 			break;
 		}
-		idx = p->newest;
-		r = p->pending;
-		p->pending_valid = false;
-		p->sending = idx;
+		p->pending = false;
+		w = p->buf_w;
+		h = p->buf_h;
+		pitch = p->pitch;
+		crows = (h + 1) / 2;
+		luma_len = (size_t)pitch * h;
+		chroma_len = (size_t)pitch * crows;
+		memcpy(p->snap_luma, p->frame_luma, luma_len);
+		memcpy(p->snap_chroma, p->frame_chroma, chroma_len);
 		mutex_unlock(&p->lock);
-
-		cx0 = r.x0 & ~1;
-		cx1 = min((r.x1 + 1) & ~1, (int)w);
-		cy0 = r.y0 / 2;
-		cy1 = (r.y1 + 1) / 2;
-		force = !p->shadow_valid;
 
 		mutex_lock(&t6->lock);
 		if (t6->disconnected) {
 			mutex_unlock(&t6->lock);
 			break;
 		}
-		for (b = 0; b < T6_BUFFERS; b++) {
-			u32 la, ca;
-
-			if (!((p->output ? fb_mask_out1 : fb_mask) & (1 << b)))
-				continue;
-			t6_fb_pair(p->output, w, h, b, &la, &ca);
-
-			if (p->shadow_valid) {
-				ret = t6_write_dirty(t6, la, w,
-						     r.x0, r.y0, r.x1, r.y1,
-						     p->luma[idx],
-						     p->shadow_luma, force);
-				if (ret)
-					break;
-				ret = t6_write_dirty(t6, ca, w,
-						     cx0, cy0, cx1, cy1,
-						     p->chroma[idx],
-						     p->shadow_chroma, force);
-				if (ret)
-					break;
-			} else {
-				ret = t6_write_region(t6, la, w,
-						      r.x0, r.y0, r.x1, r.y1,
-						      p->luma[idx]);
-				if (ret)
-					break;
-				ret = t6_write_region(t6, ca, w,
-						      cx0, cy0, cx1, cy1,
-						      p->chroma[idx]);
-				if (ret)
-					break;
-			}
+		target = p->use_flips ?
+			 (p->scan_slot + 1) % T6_BUFFERS : p->scan_slot;
+		t6_fb_pair(t6, p->output, w, h, target, &luma, &chroma,
+			   &cpitch);
+		force = !p->slot_valid[target];
+		ret = t6_send_rows(t6, luma, pitch, w, h, p->snap_luma,
+				   p->shadow_luma[target], force);
+		if (!ret)
+			ret = t6_send_rows(t6, chroma, pitch, w, crows,
+					   p->snap_chroma,
+					   p->shadow_chroma[target], force);
+		if (!ret) {
+			memcpy(p->shadow_luma[target], p->snap_luma, luma_len);
+			memcpy(p->shadow_chroma[target], p->snap_chroma,
+			       chroma_len);
+			p->slot_valid[target] = true;
 		}
-		if (p->shadow_valid && !ret) {
-			int y, cy;
-
-			for (y = r.y0; y < r.y1; y++)
-				memcpy(p->shadow_luma + (size_t)y * w + r.x0,
-				       p->luma[idx] + (size_t)y * w + r.x0,
-				       r.x1 - r.x0);
-			for (cy = cy0; cy < cy1; cy++)
-				memcpy(p->shadow_chroma + (size_t)cy * w + cx0,
-				       p->chroma[idx] + (size_t)cy * w + cx0,
-				       cx1 - cx0);
+		if (!ret && p->use_flips) {
+			ret = t6_flip(t6, p->output, target, w, h);
+			if (!ret)
+				p->scan_slot = target;
+			else
+				p->slot_valid[target] = false;
 		}
 		mutex_unlock(&t6->lock);
 
@@ -736,8 +687,7 @@ static void t6_pipe_update(struct drm_simple_display_pipe *pipe,
 	struct drm_atomic_helper_damage_iter iter;
 	struct drm_rect rect;
 	struct iosys_map map;
-	bool mapped = false;
-	int x0, y0, x1, y1, idx, ret = 0;
+	int x0, y0, x1, y1, ret = 0;
 	u32 w, h;
 
 	if (!fb || !state->crtc)
@@ -792,41 +742,29 @@ static void t6_pipe_update(struct drm_simple_display_pipe *pipe,
 				     p->output, ret);
 		return;
 	}
-	mapped = true;
 
 	/*
-	 * Convert straight into the buffer the sender is not reading.  The lock
-	 * is held across the conversion so the worker can never pick up a
-	 * half-written frame.
+	 * Apply this commit's damage to the complete frame buffer and let the
+	 * worker send it.  When the frame is not valid yet, convert the whole
+	 * frame once so every row has a known value.
 	 */
 	mutex_lock(&p->lock);
-	idx = (p->sending >= 0) ? (1 - p->sending) : 0;
-	if (p->newest != idx) {
-		p->newest = idx;
-		p->pending_valid = false;
-	}
-	if (!p->pending_valid) {
-		p->pending.x0 = x0;
-		p->pending.y0 = y0;
-		p->pending.x1 = x1;
-		p->pending.y1 = y1;
-		p->pending_valid = true;
-	} else {
-		p->pending.x0 = min(p->pending.x0, x0);
-		p->pending.y0 = min(p->pending.y0, y0);
-		p->pending.x1 = max(p->pending.x1, x1);
-		p->pending.y1 = max(p->pending.y1, y1);
+	if (!p->frame_valid) {
+		x0 = y0 = 0;
+		x1 = w;
+		y1 = h;
 	}
 	t6_convert_region(map.vaddr, fb->pitches[0], w, h,
-			  x0, y0, x1, y1, p->luma[idx], p->chroma[idx]);
+			  x0, y0, x1, y1, p->frame_luma, p->frame_chroma,
+			  p->pitch);
+	p->frame_valid = true;
+	p->pending = true;
 	mutex_unlock(&p->lock);
 
 	schedule_work(&p->send_work);
 
-	if (mapped)
-		drm_gem_vunmap(fb->obj[0], &map);
+	drm_gem_vunmap(fb->obj[0], &map);
 }
-
 
 static void t6_pipe_enable(struct drm_simple_display_pipe *pipe,
 			  struct drm_crtc_state *crtc_state,
@@ -835,8 +773,20 @@ static void t6_pipe_enable(struct drm_simple_display_pipe *pipe,
 	struct t6_pipe *p = pipe_to_t6(pipe);
 	struct t6_drm *d = to_t6_drm(pipe->crtc.dev);
 	struct t6_device *t6 = d->t6;
+	u32 w = crtc_state->mode.hdisplay;
+	u32 h = crtc_state->mode.vdisplay;
+	u32 pitch = t6_align16(w);
+	u32 luma, chroma;
 	u8 raw[32];
-	int ret;
+	int ret, i;
+
+	cancel_work_sync(&p->send_work);
+	mutex_lock(&p->lock);
+	p->frame_valid = false;
+	p->pending = false;
+	for (i = 0; i < T6_BUFFERS; i++)
+		p->slot_valid[i] = false;
+	mutex_unlock(&p->lock);
 
 	mutex_lock(&t6->lock);
 	if (t6->disconnected) {
@@ -844,8 +794,7 @@ static void t6_pipe_enable(struct drm_simple_display_pipe *pipe,
 		goto out;
 	}
 	dev_info(pipe->crtc.dev->dev, "enable output %d mode %ux%u@%u\n",
-		 p->output, crtc_state->mode.hdisplay,
-		 crtc_state->mode.vdisplay, drm_mode_vrefresh(&crtc_state->mode));
+		 p->output, w, h, drm_mode_vrefresh(&crtc_state->mode));
 	ret = t6_init(t6);
 	if (ret)
 		goto out;
@@ -867,12 +816,38 @@ static void t6_pipe_enable(struct drm_simple_display_pipe *pipe,
 	ret = t6_gamma_identity(t6, p->output);
 	if (ret)
 		goto out;
-	/* Latch the scanout address with one known-good JPEG frame. */
-	if (crtc_state->mode.hdisplay == 1920 && crtc_state->mode.vdisplay == 1080)
-		ret = t6_latch(t6, p->output, 1920, 1080);
-	else
-		dev_warn_once(pipe->crtc.dev->dev,
-			      "latch frame is 1080p only for now\n");
+	/*
+	 * Blank slot 0 and latch scanout with a data-less flip command.  Unlike
+	 * the old JPEG latch this works at any mode size.  If the flip fails,
+	 * fall back to the JPEG latch (1080p) and in-place writes.
+	 */
+	t6_fb_pair(t6, p->output, w, h, 0, &luma, &chroma, NULL);
+	ret = t6_bulk_fill(t6, luma, (size_t)pitch * h, 0x10, 0x10);
+	if (ret)
+		goto out;
+	ret = t6_bulk_fill(t6, chroma, (size_t)pitch * ((h + 1) / 2),
+			   0x80, 0x80);
+	if (ret)
+		goto out;
+	ret = t6_flip(t6, p->output, 0, w, h);
+	if (ret) {
+		int flip_ret = ret;
+
+		dev_warn(pipe->crtc.dev->dev,
+			 "flip latch failed on output %d: %d, using JPEG latch\n",
+			 p->output, flip_ret);
+		if (w == 1920 && h == 1080) {
+			ret = t6_latch(t6, p->output, w, h);
+		} else {
+			dev_warn_once(pipe->crtc.dev->dev,
+				      "latch frame is 1080p only for now\n");
+			ret = 0;
+		}
+		p->use_flips = false;
+	} else {
+		p->use_flips = true;
+	}
+	p->scan_slot = 0;
 out:
 	mutex_unlock(&t6->lock);
 	if (ret)
@@ -890,6 +865,10 @@ static void t6_pipe_disable(struct drm_simple_display_pipe *pipe)
 	struct t6_device *t6 = d->t6;
 
 	cancel_work_sync(&p->send_work);
+	mutex_lock(&p->lock);
+	p->pending = false;
+	p->frame_valid = false;
+	mutex_unlock(&p->lock);
 	if (t6->disconnected)
 		return;
 	mutex_lock(&t6->lock);
@@ -921,9 +900,24 @@ static void t6_int_complete(struct urb *urb)
 	if (urb->status == 0 && urb->actual_length >= 4) {
 		type = (u32)d->int_buf[0] | ((u32)d->int_buf[1] << 8) |
 		       ((u32)d->int_buf[2] << 16) | ((u32)d->int_buf[3] << 24);
-		/* 0x04 = status change, 0x20 = current state */
-		if (type == 0x04 || type == 0x20)
+		/*
+		 * Byte 0 bit 0x04 marks a video event; byte 19 flags say what:
+		 * 0x04 = frame displayed (fence ID at offset 12), 0x01/0x02 =
+		 * monitor connection changed.  Type 0x20 is the state event
+		 * seen around startup/hotplug.  The flip-done fence lets the
+		 * driver account for the scanout without a readback register.
+		 */
+		if (urb->actual_length > 19 && (d->int_buf[0] & 0x04)) {
+			u8 flags = d->int_buf[19];
+
+			if (flags & 0x04)
+				WRITE_ONCE(d->t6->flip_done_fence,
+					   get_unaligned_le32(d->int_buf + 12));
+			if (flags & 0x03)
+				schedule_work(&d->hotplug_work);
+		} else if (type == 0x20) {
 			schedule_work(&d->hotplug_work);
+		}
 	}
 	if (urb->status != -ENOENT && urb->status != -ESHUTDOWN)
 		usb_submit_urb(urb, GFP_ATOMIC);
@@ -991,8 +985,8 @@ int t6_drm_init(struct t6_device *t6, struct device *parent)
 
 		mutex_init(&p->lock);
 		INIT_WORK(&p->send_work, t6_send_work);
-		p->newest = -1;
-		p->sending = -1;
+		p->scan_slot = 0;
+		p->use_flips = false;
 	}
 
 	ret = drmm_mode_config_init(&d->drm);

@@ -294,9 +294,33 @@ Framebuffer bases the Windows driver used, three per output, rotated:
 | 1 | `0x02500430`, `0x029556F0`, `0x02DAA9B0` |
 
 These bases stayed **fixed across mode changes** — output 0 used the same base
-at 1080p and at 4K. They are **not** reported by any control request; they are
-the Windows driver's own allocation inside the 58 MB of video RAM. Searching
-every vendor control response in the capture finds none of them.
+at 1080p and at 16x9 4K. They are **not** reported by any control request; they
+are the Windows driver's own allocation inside the 58 MB of video RAM.
+
+**RESOLVED 24 Dec 2026 — the allocation rule.** The layout is computed from
+the video RAM size (`0xc0 0x88`, 1 byte, MiB) and the mode tables
+(`0xc0 0x89`), as documented by
+[XXCoreRangerX/mct-linux](https://github.com/XXCoreRangerX/mct-linux)
+(`docs/reference/protocol-t6.md`, `t6-limits.md`) and
+[nvaert1986/trigger6-kernel-module](https://github.com/nvaert1986/trigger6-kernel-module)
+(`kernel/trigger6_model.c`):
+
+- A JPEG ring occupies the top of memory (`VRAM - 0xA00000`; `0x3000000` on
+  58 MiB) with a `0x400` gap below it.
+- The frame area below that is divided into three slots per output, slot
+  starts rounded up to 32 bytes. One output uses the whole area; two outputs
+  share it in halves, unless either output's mode table contains a mode at
+  least 2560 wide. In that case the vendor's fixed split applies: output 0
+  gets `0x0..0x2500000`, output 1 gets `0x2500400..VRAM-0x800400`.
+- Each slot starts with the 48-byte video header; the Y plane is at
+  `slot + 0x30`, pitch `align16(width)`, and UV immediately after the Y plane
+  (`pitch * height` bytes).
+
+For the JUA365 (58 MiB, two outputs, mode table has wide modes) the fixed
+split gives slot bases `0x0`, `0xC55560`, `0x18AAAC0` (output 0) and
+`0x2500400`, `0x29556C0`, `0x2DAA980` (output 1) — adding the `0x30` header
+reproduces the captured bases in the table above exactly. Buffer addresses are
+therefore no longer hardcoded; see `t6_vram_layout()` in `kdriver/t6_core.c`.
 
 **NEW (22 Dec 2026) — packet type 7 is a JPEG partial update.**
 It is the Windows driver's damage tracking. The payload is a complete JFIF
@@ -372,13 +396,26 @@ from its framebuffer anyway. `t6poc/rawpixel_probe.py` is the test.
 
 64-byte packets on `0x83`.
 
-- Type `0x04` at offset 0 = status change. Offset 16 bit 24 = connector 0
-  changed, bit 25 = connector 1 changed.
-- Type `0x20` = current state. Offset 32 bit 25 = connector 0 present,
-  bit 26 = connector 1 present.
+- Byte 0 bit `0x04` marks a video/display event. Byte 19 flags say what:
+  - `0x04` = frame displayed. The fence ID from the flip header is echoed at
+    offset 12 (u32). There is no readback register for the scanned buffer:
+    the driver knows it from the flip commands it sent, and the flip-done
+    event confirms completion.
+  - `0x01` / `0x02` = monitor connection changed on output 0 / 1 (these are
+    the bits at offset 16 bit 24 / bit 25 from the earlier notes).
+  - `0x10` = redraw request (seen in vendor code).
+- Byte 0 `0x20` = current-state event around startup/hotplug; offset 32 bit 25
+  = connector 0 present, bit 26 = connector 1 present.
 - Type `0x80` = firmware update progress.
 
 A driver should watch this rather than polling `0xc0,0x87`.
+
+The flip command (48-byte header, command `3` = output 0 / `4` = output 1,
+data length 0 for a data-less flip) carries the target format (6 = NV12),
+pitch, Y/UV plane addresses and a fence ID; the scanout switches to those
+planes when the header arrives. Writing into a hidden slot and flipping to it
+is tear-free. Sources: mct-linux `protocol-t6.md`, nvaert1986
+`trigger6_drv.c` / `trigger6.h`.
 
 ---
 
@@ -393,10 +430,12 @@ now lights up either HDMI port):
 
 Still open:
 
-1. **Framebuffer allocation policy.** We reuse the Windows driver's base
-   addresses. How it chose them — and whether other layouts are legal — is
-   unknown. A driver that wants more than three buffers, or a second adapter on
-   the same bus, needs this.
+1. ~~Framebuffer allocation policy.~~ **Resolved 24 Dec 2026:** derived from
+   VRAM size (`0xc0 0x88`) and mode-table width (see "Framebuffer bases"
+   above and `t6_vram_layout()`); it reproduces the captured bases exactly.
+   Which buffer is scanned also has no readback register — **resolved 24 Dec
+   2026** by tracking flips and the fence echoed in the flip-done event
+   (interrupt endpoint 0x83).
 2. **The variant header form.** Third pointer at offset 28, `0x06` at offset 32.
    Seen only on 4K frames around a mode change.
 3. ~~Packet type 7.~~ **Resolved 22 Dec 2026:** partial JPEG updates (region
@@ -406,6 +445,13 @@ Still open:
 5. ~~Gamma channel encoding.~~ **Resolved 22 Dec 2026:** `0x0100` = blue,
    `0x0200` = green, `0x0400` = red. Zeroing one channel at a time gave
    yellow, magenta and cyan.
+
+Mode tables are read with `0xc0 0x89`, `wValue` = output, `wIndex` = byte
+offset, 512-byte chunks (32-byte timing entries: pixel clock, refresh, htotal,
+hdisplay, ..., vtotal, vdisplay, ...). The device information block
+(`0xc0 0xB3`, 112 bytes, starts with `DISP`) reports per-output presence and
+mode-table entry counts at offset 88 + 4 * output. Credit: mct-linux
+`protocol-t6.md`, nvaert1986 `trigger6_drv.c`.
 
 ## 7. Toward a kernel DRM driver
 

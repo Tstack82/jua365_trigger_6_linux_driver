@@ -27,15 +27,24 @@ on kernel `6.18.70-1-lts`:
   region and queues it; a worker sends the newest frame over USB (last frame
   wins, so frames never queue up stale)
 - SSE2 XRGB8888 to NV12 conversion (scalar fallback)
+- Device memory laid out with the vendor's VRAM rule (from the reported VRAM
+  size and mode tables), not hardcoded addresses
+- Three frame slots per output; frames are written into a hidden slot and
+  shown with a data-less flip command carrying a fence ID. The scanned slot is
+  never written, and the flip-done fence is read back from the interrupt
+  endpoint
+- Mode timing blobs come from the adapter's own mode table (request `0x89`)
 - Safe to unbind, unplug or re-attach the adapter while the desktop is running
 
 Known limitations:
 
-- Framebuffer addresses are hardcoded from a Windows capture
-- The scanout latch frame is 1080p-only
-- Some vendor control reads (`0xcc`, `0x89`) stall from kernel context
+- Some vendor control reads (`0xcc`, `0xa1`) stall from kernel context; they
+  are logged and tolerated
 - Bulk throughput is USB/device-bound; large full-screen updates are still the
   bottleneck
+- The slot/flip and mode-table path follows hardware-verified protocol facts
+  from the related projects below; this repository's implementation of it has
+  been built but not yet re-verified on the JUA365 test machine
 
 See [`CHANGELOG.md`](CHANGELOG.md) for changes since the initial release.
 
@@ -153,13 +162,19 @@ echo 512 | sudo tee chunk_kb      # bulk chunk size in KiB (16-2048), takes effe
 Runtime tuning under `/sys/module/t6/parameters/`:
 
 ```bash
-fb_mask          # framebuffer bitmask for output 0 (default 7 = all, load-fast2 uses 1)
-fb_mask_out1     # same for output 1
 chunk_kb         # initial bulk chunk size in KiB (default 100; 512 recommended)
+fb_mask          # accepted for compatibility; no longer used (hidden-slot writes)
+fb_mask_out1     # same for output 1
 ```
 
-The `chunk_kb` parameter is read at probe; the sysfs `chunk_kb` attribute above
-changes a running module by reallocating the chunk buffer. The previous fixed
+Read-only diagnostics in the same attribute directory:
+
+```bash
+cat layout       # VRAM size, chosen layout, slot addresses, flip fence counters
+```
+
+`chunk_kb` is read at probe; the sysfs `chunk_kb` attribute above changes a
+running module by reallocating the chunk buffer. The previous fixed
 102400-byte chunk limit was the Windows driver's habit, not a hardware limit.
 
 ## Userspace proof-of-concept
@@ -175,6 +190,33 @@ make dry-run
 
 `t6poc/README.md` covers the troubleshooting flow, the raw-pixel probe and the
 capture verification harness.
+
+## Related projects and credits
+
+This is an independent implementation; these projects did their own
+reverse engineering and paved the way. Thanks to them:
+
+- [XXCoreRangerX/mct-linux](https://github.com/XXCoreRangerX/mct-linux) —
+  protocol reference (`docs/reference/protocol-t6.md`, `t6-limits.md`) and a
+  mature kernel driver for single-output Trigger 6 adapters and the Trigger II
+  pen display. Its docs supplied the VRAM layout rule, flip command and fence
+  event, rectangle writes, cursor and audio protocol.
+- [nvaert1986/trigger6-kernel-module](https://github.com/nvaert1986/trigger6-kernel-module)
+  — actively maintained fork of `mct-t6-linux` with dual-output support, HDMI
+  audio, hardware cursor, gamma table, partial updates and packages. The
+  vendor VRAM layout split constants come from its `trigger6_model.c`.
+- [ramifriedman/mct-t6-linux](https://github.com/ramifriedman/mct-t6-linux) —
+  the earlier kernel driver that `trigger6-kernel-module` is based on.
+- [mcttrigger/triggerdm](https://github.com/mcttrigger/triggerdm) — MCT's own
+  GPL-2.0 userspace Linux driver (EVDI + libusb + libjpeg-turbo), a primary
+  source of protocol facts.
+- [JingYenLoh/trigger6](https://github.com/JingYenLoh/trigger6) — the first
+  open kernel driver for the T6.
+
+Licences: the driver here is GPL-2.0; the `mct-t6-linux` protocol
+documentation is CC BY-SA 4.0 and the drivers are GPL-2.0. No code was copied
+from those projects; the facts used are documented and credited in
+`CHANGELOG.md`, `t6poc/PROTOCOL-NOTES.md` and the kernel source comments.
 
 ## Licence
 
