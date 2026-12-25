@@ -4,6 +4,11 @@ All notable changes after the initial public release (`50be22e`).
 
 ## Unreleased - 2026-12-25 (hardware follow-up)
 
+- Added `BENCHMARK.md`: two-output averages improved from 16.60 to 49.39 fps
+  and sustained commit-to-present from 159.26 to 30.98 ms between `50be22e`
+  and `7a9468e`, now ahead of the DisplayLink 6000 (36.20 fps / 44.97 ms) on
+  the same host and workload; includes the full comparison tables and method.
+
 - Hardware readout on the JUA365 confirmed the layout and mode-table work:
   `VRAM 58 MiB, 2 output(s), fixed-split layout, slots 12629 KiB/4436 KiB`,
   `table_widest 3840` / `2048`, slots `0x0/0xc55560/0x18aaac0` and

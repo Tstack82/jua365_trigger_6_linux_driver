@@ -67,6 +67,10 @@ These are software path measurements, not camera-based photon latency. Normal
 desktop updates are much smaller than the full-surface test and benefit from
 dirty-row skipping.
 
+See [`BENCHMARK.md`](BENCHMARK.md) for the full methodology, the improvement
+from the initial release, and the detailed comparison against the DisplayLink
+6000.
+
 ## Layout
 
 | Path | What |
@@ -75,6 +79,7 @@ dirty-row skipping.
 | `t6poc/` | Userspace proof-of-concept, probes and the capture verification harness |
 | `CHANGELOG.md` | Changes since the initial release |
 | `STATUS.md` | Public milestone status table |
+| `BENCHMARK.md` | Benchmark report: before/after and vs. DisplayLink 6000 |
 
 The project tracker and status notes are kept privately by the maintainer and
 are not part of this repository.
