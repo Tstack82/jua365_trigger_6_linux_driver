@@ -19,3 +19,4 @@
 | 15 | Latency pass: async presentation, SSE2 NV12 conversion, 512 KiB chunks | Done — ~50 fps at 1920×1080 on the test machine |
 | 16 | Safe unbind/unplug teardown | Done |
 | 17 | Vendor VRAM layout, hidden-slot writes, flip commands and mode tables | Implemented — hardware re-check pending |
+| 18 | URB pipelining for full-screen 1080p60 video | Todo |
