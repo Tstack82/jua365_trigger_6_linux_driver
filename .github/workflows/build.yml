@@ -19,20 +19,36 @@ jobs:
         include:
           - name: Arch Linux
             image: archlinux:latest
-            install: pacman -Syu --noconfirm && pacman -S --noconfirm --needed git ca-certificates base-devel linux-lts-headers
+            install: pacman -Syu --noconfirm && pacman -S --noconfirm --needed git ca-certificates curl xz base-devel linux-lts-headers
           - name: Debian 13
             image: debian:trixie
-            install: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates build-essential linux-headers-amd64
+            install: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates curl xz-utils build-essential linux-headers-amd64
           - name: Ubuntu 24.04
             image: ubuntu:24.04
-            install: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates build-essential linux-headers-generic
+            install: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates curl xz-utils build-essential linux-headers-generic
           - name: Fedora
             image: fedora:latest
-            install: dnf install -y --setopt=install_weak_deps=False git ca-certificates make gcc kernel-devel kernel-headers elfutils-libelf-devel openssl-devel dwarves
+            install: dnf install -y --setopt=install_weak_deps=False git ca-certificates curl xz make gcc kernel-devel kernel-headers elfutils-libelf-devel openssl-devel dwarves
     container: ${{ matrix.image }}
     steps:
       - name: Install build dependencies
         run: ${{ matrix.install }}
+
+      # The checkout action is a Node.js 24 action. GitHub mounts its own node
+      # into job containers, but self-hosted runners (e.g. Forgejo) do not, so
+      # make sure the container has Node >= 24 before checkout.
+      - name: Install Node.js 24 for actions
+        run: |
+          set -eux
+          if command -v node >/dev/null 2>&1 && \
+             [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 24 ]; then
+            node --version
+            exit 0
+          fi
+          NODE_VERSION=v24.24.0
+          curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz" \
+            | tar -xJ -C /usr/local --strip-components=1
+          node --version
 
       - uses: actions/checkout@v7
 
