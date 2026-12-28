@@ -1,6 +1,7 @@
 # Maintainer: Tstack82
-# Arch Linux DKMS package. For AUR: run `makepkg --printsrcinfo > .SRCINFO`
-# and push with the AUR git remote; the GitHub tag v$pkgver must exist first.
+# Arch Linux DKMS package. Tested with `makepkg -f` against the v1.2.0 tag.
+# For AUR: regenerate .SRCINFO with `makepkg --printsrcinfo > .SRCINFO`
+# and push with the AUR git remote; bump pkgver and the sha256sum on new tags.
 pkgname=jua365-trigger6-dkms
 pkgver=1.2.0
 pkgrel=1
@@ -13,7 +14,7 @@ makedepends=()
 optdepends=('linux-lts-headers: headers for the LTS kernel'
             'linux-headers: headers for the default kernel')
 source=("$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('8fb907426f9b6ed2e3789858c54d52be0013e2b21afc0f4c8a18256f81dc570c')
 install='jua365-trigger6-dkms.install'
 
 package() {

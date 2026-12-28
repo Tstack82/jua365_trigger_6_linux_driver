@@ -10,6 +10,6 @@ pkgbase = jua365-trigger6-dkms
 	optdepends = linux-lts-headers: headers for the LTS kernel
 	optdepends = linux-headers: headers for the default kernel
 	source = https://github.com/Tstack82/jua365_trigger_6_linux_driver/archive/refs/tags/v1.2.0.tar.gz
-	sha256sums = SKIP
+	sha256sums = 8fb907426f9b6ed2e3789858c54d52be0013e2b21afc0f4c8a18256f81dc570c
 
 pkgname = jua365-trigger6-dkms

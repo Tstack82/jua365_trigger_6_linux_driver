@@ -18,8 +18,17 @@ linux driver make/
 */t6_modeset
 *.swp
 
+# Arch makepkg artifacts
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/*.pkg.tar.zst
+packaging/arch/*.pkg.tar.zst.sig
+
 # Personal tracker and status notes (kept local, not published)
 STATUS-where-we-left-off.md
 STATUS.html
 JUA365 driver tracker.html
 tools/
+
+# makepkg downloaded source tarballs
+packaging/arch/*.tar.gz
