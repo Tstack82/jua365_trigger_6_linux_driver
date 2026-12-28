@@ -34,7 +34,7 @@ jobs:
       - name: Install build dependencies
         run: ${{ matrix.install }}
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build t6.ko
         run: |
@@ -63,7 +63,7 @@ jobs:
     name: lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Python and shell checks
         run: |
           python3 -m py_compile t6poc/*.py scripts/*.py

@@ -8,7 +8,8 @@ All notable changes after the initial public release (`50be22e`).
   and a pull-request template.
 - Added `.github/workflows/build.yml`: multi-distro build matrix (Arch,
   Debian 13, Ubuntu 24.04, Fedora) in containers plus a Python/shell lint job;
-  README build badge.
+  README build badge. Uses `actions/checkout@v7` (Node 24) to avoid the
+  Node.js 20 deprecation warning annotations.
 - Kernel compatibility shims so the module also compiles on 6.8/6.12-era
   headers: use `drm_gem_vmap_unlocked`/`vunmap_unlocked` when present, fall
   back to `__devm_drm_dev_alloc` + `drm_dev_get()` where `__drm_dev_alloc` is
