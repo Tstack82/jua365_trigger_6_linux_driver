@@ -2,8 +2,9 @@ obj-m := t6.o
 t6-y := t6_core.o t6_usb.o t6_drm.o
 
 KDIR ?= /lib/modules/$(shell uname -r)/build
-# kbuild cannot parse an M= path containing spaces, and this project lives
-# under "Linux driver for jau365/linux driver make".  Build from a clean copy.
+# kbuild cannot parse an M= path containing spaces (some local checkout paths
+# have one), so build from a clean copy in /tmp.  Override BUILD_DIR/KDIR as
+# needed (DKMS passes its own KDIR and BUILD_DIR).
 BUILD_DIR ?= /tmp/t6_usb_build
 
 all:

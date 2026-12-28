@@ -1,0 +1,17 @@
+post_install() {
+    dkms add -m jua365-trigger6 -v 1.2.0 || true
+    dkms build -m jua365-trigger6 -v 1.2.0 || true
+    dkms install -m jua365-trigger6 -v 1.2.0 || true
+    depmod -a || true
+    echo ">>> The t6 module is built for installed kernels that have headers."
+    echo ">>> Install linux-lts-headers (or linux-headers) and reboot/replug the adapter."
+}
+
+post_upgrade() {
+    post_install
+}
+
+pre_remove() {
+    dkms remove -m jua365-trigger6 -v 1.2.0 --all || true
+    depmod -a || true
+}

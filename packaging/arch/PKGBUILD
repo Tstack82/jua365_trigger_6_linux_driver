@@ -1,0 +1,31 @@
+# Maintainer: Tstack82
+# Arch Linux DKMS package. For AUR: run `makepkg --printsrcinfo > .SRCINFO`
+# and push with the AUR git remote; the GitHub tag v$pkgver must exist first.
+pkgname=jua365-trigger6-dkms
+pkgver=1.2.0
+pkgrel=1
+pkgdesc="Linux DRM/KMS driver for the j5create JUA365 (MCT Trigger 6) USB dual-HDMI adapter"
+arch=('any')
+url="https://github.com/Tstack82/jua365_trigger_6_linux_driver"
+license=('GPL-2.0-only')
+depends=('dkms')
+makedepends=()
+optdepends=('linux-lts-headers: headers for the LTS kernel'
+            'linux-headers: headers for the default kernel')
+source=("$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+install='jua365-trigger6-dkms.install'
+
+package() {
+    local src="jua365_trigger_6_linux_driver-$pkgver"
+    local dkms_src="$pkgdir/usr/src/jua365-trigger6-$pkgver"
+
+    install -d "$dkms_src"
+    cp -a "$srcdir/$src/kdriver" "$srcdir/$src/dkms.conf" \
+        "$srcdir/$src/packaging" "$srcdir/$src/LICENSE" \
+        "$srcdir/$src/README.md" "$dkms_src/"
+    install -Dm0644 "$srcdir/$src/packaging/t6.conf" \
+        "$pkgdir/usr/lib/modprobe.d/t6.conf"
+    install -Dm0644 "$srcdir/$src/packaging/99-mct-trigger6.rules" \
+        "$pkgdir/usr/lib/udev/rules.d/99-mct-trigger6.rules"
+}

@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="360" viewBox="0 0 920 360" role="img" aria-label="JUA365 benchmark comparison">
+  <style>
+    .bg { fill: #ffffff; }
+    .title { font: 600 16px -apple-system, "Segoe UI", sans-serif; fill: #101619; }
+    .label { font: 13px ui-monospace, monospace; fill: #5b6770; }
+    .value { font: 13px ui-monospace, monospace; fill: #101619; }
+    .track { fill: #eef2f4; }
+    .sub { font: 12px -apple-system, "Segoe UI", sans-serif; fill: #5b6770; }
+  </style>
+  <rect class="bg" width="920" height="360"/>
+  <text x="30" y="34" class="title">J5Create JUA365 vs DisplayLink 6000 — 1080p full-surface benchmark (two-output average)</text>
+  <text x="30" y="54" class="sub">Software compositor/DRM/USB measurements, same laptop and monitors; see BENCHMARK.md for method and limits.</text>
+  <g transform="translate(20,82)">
+<text x="0" y="0" class="title">Presented FPS</text>
+<text x="140" y="42.400000000000006" class="label" text-anchor="end">Initial 50be22e</text>
+<rect x="150" y="22" width="200" height="30" rx="4" class="track"/>
+<rect x="150" y="22" width="60.4" height="30" rx="4" fill="#8a949b"/>
+<text x="218.4" y="42.400000000000006" class="value">16.6 fps</text>
+<text x="140" y="86.4" class="label" text-anchor="end">Current</text>
+<rect x="150" y="66" width="200" height="30" rx="4" class="track"/>
+<rect x="150" y="66" width="179.6" height="30" rx="4" fill="#2d7a4d"/>
+<text x="337.6" y="86.4" class="value">49.4 fps</text>
+<text x="140" y="130.4" class="label" text-anchor="end">DisplayLink 6000</text>
+<rect x="150" y="110" width="200" height="30" rx="4" class="track"/>
+<rect x="150" y="110" width="131.6" height="30" rx="4" fill="#0a7584"/>
+<text x="289.6" y="130.4" class="value">36.2 fps</text>
+</g>
+  <g transform="translate(470,82)">
+<text x="0" y="0" class="title">Sustained commit → present</text>
+<text x="140" y="42.400000000000006" class="label" text-anchor="end">Initial 50be22e</text>
+<rect x="150" y="22" width="210" height="30" rx="4" class="track"/>
+<rect x="150" y="22" width="191.2" height="30" rx="4" fill="#8a949b"/>
+<text x="349.2" y="42.400000000000006" class="value">159.3 ms</text>
+<text x="140" y="86.4" class="label" text-anchor="end">Current</text>
+<rect x="150" y="66" width="210" height="30" rx="4" class="track"/>
+<rect x="150" y="66" width="37.2" height="30" rx="4" fill="#2d7a4d"/>
+<text x="195.2" y="86.4" class="value">31 ms</text>
+<text x="140" y="130.4" class="label" text-anchor="end">DisplayLink 6000</text>
+<rect x="150" y="110" width="210" height="30" rx="4" class="track"/>
+<rect x="150" y="110" width="54.0" height="30" rx="4" fill="#0a7584"/>
+<text x="212.0" y="130.4" class="value">45 ms</text>
+</g>
+</svg>

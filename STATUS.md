@@ -21,3 +21,4 @@
 | 17 | Vendor VRAM layout, hidden-slot writes, flip commands and mode tables | Done — layout, mode tables and flip fence verified on hardware; hidden-slot rotation is opt-in (`slot_flips=1`) pending performance work |
 | 18 | URB pipelining for full-screen 1080p60 video | Todo |
 | 19 | Benchmark report vs DisplayLink 6000 | Done — 49.4 fps average vs 36.2; see `BENCHMARK.md` |
+| 20 | Repo polish, one-command/DKMS/AUR packaging, release notes and chart | Done — v1.2.0 |

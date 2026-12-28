@@ -1,0 +1,15 @@
+pkgbase = jua365-trigger6-dkms
+	pkgdesc = Linux DRM/KMS driver for the j5create JUA365 (MCT Trigger 6) USB dual-HDMI adapter
+	pkgver = 1.2.0
+	pkgrel = 1
+	url = https://github.com/Tstack82/jua365_trigger_6_linux_driver
+	install = jua365-trigger6-dkms.install
+	arch = any
+	license = GPL-2.0-only
+	depends = dkms
+	optdepends = linux-lts-headers: headers for the LTS kernel
+	optdepends = linux-headers: headers for the default kernel
+	source = https://github.com/Tstack82/jua365_trigger_6_linux_driver/archive/refs/tags/v1.2.0.tar.gz
+	sha256sums = SKIP
+
+pkgname = jua365-trigger6-dkms

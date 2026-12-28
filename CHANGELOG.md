@@ -2,6 +2,22 @@
 
 All notable changes after the initial public release (`50be22e`).
 
+## v1.2.0 - 2026-12-27 (packaging and repo polish)
+
+- Moved `kdriver/` and `t6poc/` to the repository root (the previous
+  `linux driver make/` wrapper is gone); README instructions now match a clone.
+- Added root `Makefile` (`make`, `sudo make install`, `make load`, ...) and
+  `install.sh` for one-command builds/installs including modprobe + udev files.
+- Added DKMS support: `dkms.conf`, `packaging/dkms-install.sh`, and an Arch
+  `packaging/arch/PKGBUILD` + install script for `jua365-trigger6-dkms`;
+  `packaging/t6.conf` and `packaging/99-mct-trigger6.rules` shared config files.
+- Added `packaging/README.md` with per-distro prerequisites and uninstall steps.
+- Added `docs/release-notes-v1.2.0.md`, `docs/benchmark-chart.svg` (generated
+  by `scripts/make_benchmark_chart.py`), and `docs/screenshots/README.md`.
+- README: badges, Highlights section, embedded benchmark chart, streamlined
+  install/DKMS section, per-distro dependency table, contributing/star CTA,
+  updated layout. `STATUS.md` updated.
+
 ## Unreleased - 2026-12-25 (hardware follow-up)
 
 - Added `BENCHMARK.md`: two-output averages improved from 16.60 to 49.39 fps
