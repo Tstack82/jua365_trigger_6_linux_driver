@@ -255,6 +255,10 @@ capture verification harness.
 This is an independent implementation; these projects did their own
 reverse engineering and paved the way. Thanks to them:
 
+- [cyrozap/mct-usb-display-adapter-re](https://github.com/cyrozap/mct-usb-display-adapter-re) —
+  the original protocol reverse-engineering notes and USB capture for the MCT
+  Trigger chips. This project started from that work, and our findings are
+  posted there as [issue #12](https://github.com/cyrozap/mct-usb-display-adapter-re/issues/12).
 - [XXCoreRangerX/mct-linux](https://github.com/XXCoreRangerX/mct-linux) —
   protocol reference (`docs/reference/protocol-t6.md`, `t6-limits.md`) and a
   mature kernel driver for single-output Trigger 6 adapters and the Trigger II
