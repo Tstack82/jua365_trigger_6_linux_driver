@@ -11,7 +11,12 @@
 #include <linux/iosys-map.h>
 #include <linux/kernel.h>
 #include <linux/slab.h>
+#include <linux/version.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 12, 0)
+#include <asm/unaligned.h>
+#else
 #include <linux/unaligned.h>
+#endif
 #include <linux/vmalloc.h>
 
 #ifdef CONFIG_X86_64
@@ -117,6 +122,24 @@ static inline struct t6_drm *to_t6_drm(struct drm_device *drm)
 static inline struct t6_pipe *pipe_to_t6(struct drm_simple_display_pipe *pipe)
 {
 	return container_of(pipe, struct t6_pipe, pipe);
+}
+
+static int t6_gem_vmap(struct drm_gem_object *obj, struct iosys_map *map)
+{
+#ifdef T6_GEM_VMAP_UNLOCKED
+	return drm_gem_vmap_unlocked(obj, map);
+#else
+	return drm_gem_vmap(obj, map);
+#endif
+}
+
+static void t6_gem_vunmap(struct drm_gem_object *obj, struct iosys_map *map)
+{
+#ifdef T6_GEM_VMAP_UNLOCKED
+	drm_gem_vunmap_unlocked(obj, map);
+#else
+	drm_gem_vunmap(obj, map);
+#endif
 }
 
 /* ------------------------------------------------------------- connector */
@@ -790,7 +813,7 @@ static void t6_pipe_update(struct drm_simple_display_pipe *pipe,
 		return;
 	}
 
-	ret = drm_gem_vmap(fb->obj[0], &map);
+	ret = t6_gem_vmap(fb->obj[0], &map);
 	if (ret) {
 		dev_warn_ratelimited(pipe->crtc.dev->dev,
 				     "update output %d vmap failed: %d\n",
@@ -819,7 +842,7 @@ static void t6_pipe_update(struct drm_simple_display_pipe *pipe,
 
 	schedule_work(&p->send_work);
 
-	drm_gem_vunmap(fb->obj[0], &map);
+	t6_gem_vunmap(fb->obj[0], &map);
 }
 
 static void t6_pipe_enable(struct drm_simple_display_pipe *pipe,
@@ -1032,9 +1055,22 @@ int t6_drm_init(struct t6_device *t6, struct device *parent)
 	 * Not devm_drm_dev_alloc: an open DRM client can keep the card alive
 	 * after the USB interface is gone, so the DRM device must own its
 	 * own lifetime and be released by the last drm_dev_put().
+	 *
+	 * Kernels before __drm_dev_alloc (6.8/6.12 era) only have
+	 * __devm_drm_dev_alloc(); its devres action drops the initial
+	 * reference at unbind, so take an extra reference to balance the
+	 * explicit drm_dev_put() in t6_drm_fini().  The final release (and
+	 * freeing of the container) still waits for open DRM clients.
 	 */
+#ifdef T6_HAVE_DRM_DEV_ALLOC
 	d = __drm_dev_alloc(parent, &t6_drm_driver, sizeof(*d),
 			    offsetof(struct t6_drm, drm));
+#else
+	d = __devm_drm_dev_alloc(parent, &t6_drm_driver, sizeof(*d),
+				 offsetof(struct t6_drm, drm));
+	if (!IS_ERR(d))
+		drm_dev_get(&d->drm);
+#endif
 	if (IS_ERR(d))
 		return PTR_ERR(d);
 	t6_get(t6);

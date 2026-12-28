@@ -1,0 +1,76 @@
+name: Bug report
+description: Report a problem with the JUA365 / Trigger 6 Linux driver
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please include logs and the `layout` sysfs output if possible.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear description of the problem and what you expected instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: adapter
+    attributes:
+      label: Adapter
+      options:
+        - j5create JUA365 (0711:5601)
+        - StarTech USB32HDES (0711:5601)
+        - Other Trigger 6 adapter (list lsusb ID below)
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distro and kernel
+      placeholder: "e.g. EndeavourOS rolling, Linux 6.18.70-1-lts"
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Desktop / session
+      placeholder: "e.g. KDE Plasma 6.8.4 Wayland, GNOME Wayland, Xorg"
+  - type: dropdown
+    id: install
+    attributes:
+      label: How was the driver installed?
+      options:
+        - ./install.sh
+        - DKMS (packaging/dkms-install.sh or AUR)
+        - make / sudo make install
+        - Manual insmod / make load
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and diagnostics
+      description: Output of the commands below (remove anything private if needed)
+      render: shell
+      placeholder: |
+        uname -r
+        lsusb -d 0711:5601
+        cat /sys/bus/usb/drivers/t6_usb/*/layout
+        lsmod | grep '^t6'
+        journalctl -k | grep -iE 't6|usb 2-1' | tail -80
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: chunk_kb/slot_flips settings, monitor model, anything else useful.

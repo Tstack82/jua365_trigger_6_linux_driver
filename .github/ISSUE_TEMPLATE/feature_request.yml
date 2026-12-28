@@ -1,0 +1,32 @@
+name: Feature request / build report
+description: Suggest an improvement or report a build/hardware success
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to improve or support?
+      description: Describe the use case, adapter, desktop or workflow.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Driver performance (URB pipelining, slot_flips, etc.)
+        - Another Trigger 6 adapter / USB ID
+        - Packaging (DKMS, AUR, Debian/Fedora)
+        - Documentation / troubleshooting
+        - Build success report on another distro/kernel
+        - Other
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment (for build/adapter reports)
+      placeholder: "Distro, kernel, headers package, adapter USB ID"
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Anything tried or alternatives

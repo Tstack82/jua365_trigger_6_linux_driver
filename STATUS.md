@@ -22,3 +22,4 @@
 | 18 | URB pipelining for full-screen 1080p60 video | Todo |
 | 19 | Benchmark report vs DisplayLink 6000 | Done — 49.4 fps average vs 36.2; see `BENCHMARK.md` |
 | 20 | Repo polish, one-command/DKMS/AUR packaging, release notes and chart | Done — v1.2.0 |
+| 21 | CONTRIBUTING, issue templates, GitHub Actions multi-distro build matrix | Done — Arch/Debian/Ubuntu/Fedora builds verified |

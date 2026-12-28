@@ -7,6 +7,7 @@ reverse-engineer it.
 ![License: GPL-2.0](https://img.shields.io/badge/license-GPL--2.0-blue.svg)
 ![Tested kernel](https://img.shields.io/badge/kernel-6.18.70--1--lts-informational)
 ![Status](https://img.shields.io/badge/status-working%20experimental-orange)
+[![Build](https://github.com/Tstack82/jua365_trigger_6_linux_driver/actions/workflows/build.yml/badge.svg)](https://github.com/Tstack82/jua365_trigger_6_linux_driver/actions/workflows/build.yml)
 
 The adapter has no Linux driver from the vendor. This project gives it a real
 display: both HDMI outputs show the desktop, hotplug works, and the driver talks

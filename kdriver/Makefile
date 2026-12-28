@@ -2,6 +2,18 @@ obj-m := t6.o
 t6-y := t6_core.o t6_usb.o t6_drm.o
 
 KDIR ?= /lib/modules/$(shell uname -r)/build
+# Older kernels (6.8/6.12 era) expose the unlocked GEM vmap helpers and
+# __devm_drm_dev_alloc instead of __drm_dev_alloc; detect them from headers.
+# Debian/Ubuntu keep the DRM headers in a sibling *-common tree, so look there
+# as well as in the build tree itself.
+KDIR_REAL := $(realpath $(KDIR))
+DRM_INC_HINTS := $(KDIR_REAL)/include/drm \
+	$(dir $(KDIR_REAL))linux-headers-*-common/include/drm \
+	$(dir $(KDIR_REAL))linux-headers-*-generic/include/drm
+GEM_H := $(firstword $(wildcard $(addsuffix /drm_gem.h,$(DRM_INC_HINTS))))
+DRV_H := $(firstword $(wildcard $(addsuffix /drm_drv.h,$(DRM_INC_HINTS))))
+ccflags-y += $(shell test -n "$(GEM_H)" && grep -q 'drm_gem_vmap_unlocked' "$(GEM_H)" && echo -DT6_GEM_VMAP_UNLOCKED)
+ccflags-y += $(shell test -n "$(DRV_H)" && grep -q '__drm_dev_alloc' "$(DRV_H)" && echo -DT6_HAVE_DRM_DEV_ALLOC)
 # kbuild cannot parse an M= path containing spaces (some local checkout paths
 # have one), so build from a clean copy in /tmp.  Override BUILD_DIR/KDIR as
 # needed (DKMS passes its own KDIR and BUILD_DIR).

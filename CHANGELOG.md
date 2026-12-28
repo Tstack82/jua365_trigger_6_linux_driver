@@ -2,6 +2,22 @@
 
 All notable changes after the initial public release (`50be22e`).
 
+## Unreleased - 2026-12-27 (CI, contributing and kernel compatibility)
+
+- Added `CONTRIBUTING.md`, GitHub issue forms (bug report / feature request)
+  and a pull-request template.
+- Added `.github/workflows/build.yml`: multi-distro build matrix (Arch,
+  Debian 13, Ubuntu 24.04, Fedora) in containers plus a Python/shell lint job;
+  README build badge.
+- Kernel compatibility shims so the module also compiles on 6.8/6.12-era
+  headers: use `drm_gem_vmap_unlocked`/`vunmap_unlocked` when present, fall
+  back to `__devm_drm_dev_alloc` + `drm_dev_get()` where `__drm_dev_alloc` is
+  missing, and include `asm/unaligned.h` before 6.12. Verified by container
+  builds: Arch 6.18 LTS, Debian 6.12, Ubuntu 6.8, Fedora 7.3.
+- NOTE: v1.2.0 release tag remains at `3a360db`; the AUR source checksum
+  matches that tag. This entry is after the tag (will be part of the next
+  release).
+
 ## v1.2.0 - 2026-12-27 (packaging and repo polish)
 
 - Moved `kdriver/` and `t6poc/` to the repository root (the previous

@@ -1,0 +1,70 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Arch Linux
+            image: archlinux:latest
+            install: pacman -Syu --noconfirm && pacman -S --noconfirm --needed git ca-certificates base-devel linux-lts-headers
+          - name: Debian 13
+            image: debian:trixie
+            install: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates build-essential linux-headers-amd64
+          - name: Ubuntu 24.04
+            image: ubuntu:24.04
+            install: apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates build-essential linux-headers-generic
+          - name: Fedora
+            image: fedora:latest
+            install: dnf install -y --setopt=install_weak_deps=False git ca-certificates make gcc kernel-devel kernel-headers elfutils-libelf-devel openssl-devel dwarves
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install build dependencies
+        run: ${{ matrix.install }}
+
+      - uses: actions/checkout@v4
+
+      - name: Build t6.ko
+        run: |
+          set -eux
+          KDIR=""
+          for d in /lib/modules/*/build /usr/lib/modules/*/build \
+                   /usr/src/kernels/* /usr/src/linux-headers-*-amd64 \
+                   /usr/src/linux-headers-*-generic; do
+            if [ -f "$d/Makefile" ]; then KDIR="$d"; break; fi
+          done
+          if [ -z "$KDIR" ]; then
+            echo "no kernel headers found" >&2
+            exit 1
+          fi
+          echo "Using KDIR=$KDIR"
+          make -C kdriver KDIR="$KDIR"
+          test -f kdriver/t6.ko
+
+      - name: Check install scripts
+        run: |
+          bash -n install.sh
+          bash -n packaging/dkms-install.sh
+          bash -n packaging/arch/jua365-trigger6-dkms.install
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python and shell checks
+        run: |
+          python3 -m py_compile t6poc/*.py scripts/*.py
+          bash -n install.sh packaging/dkms-install.sh packaging/arch/jua365-trigger6-dkms.install
